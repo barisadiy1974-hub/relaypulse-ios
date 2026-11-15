@@ -45,6 +45,10 @@ final class FleetStore: ObservableObject {
     var isRelayLimited: Bool { monitoredServers.count < servers.count }
     @Published private(set) var statuses: [String: RelayStatus] = [:] { didSet { publishWidgetSummary(sweepDone: false) } }
     @Published private(set) var isPolling = false
+    /// Bumped when the server list is replaced. A sweep still running over the
+    /// old list (dead hosts, each waiting out an agent timeout and an SSH try)
+    /// must neither block the new list's first sweep nor write onto its cards.
+    private var sweepGeneration = 0
     /// Set when a whole sweep failed at once — the phone's network, not the fleet.
     @Published private(set) var networkSuspect = false
     /// True while iOS reports this device has no usable network path. A phone in
@@ -213,6 +217,19 @@ final class FleetStore: ObservableObject {
         // that a ticker keeps overwriting every 5s.
         if demoMode { demoMode = false }
         apply(export)
+        restartPolling()
+    }
+
+    /// Drops the sweep in flight and reads the new list at once. Before this an
+    /// imported fleet sat on "Pending" until the old list's sweep had timed out
+    /// host by host, which with a stale list of cancelled boxes took many minutes
+    /// and looked like the app could not connect at all (seen 2026-11-15).
+    private func restartPolling() {
+        timer?.cancel(); timer = nil
+        sweepGeneration += 1
+        isPolling = false
+        lastSweep = nil
+        startPolling()
     }
 
     func clearConfig() {
@@ -380,7 +397,8 @@ final class FleetStore: ObservableObject {
             return
         }
         isPolling = true
-        defer { isPolling = false }
+        let generation = sweepGeneration
+        defer { if generation == sweepGeneration { isPolling = false } }
 
         if let bridge {
             do {
@@ -420,7 +438,7 @@ final class FleetStore: ObservableObject {
             let maxInFlight = 10
 
             func addNext() {
-                guard let s = iterator.next() else { return }
+                guard !Task.isCancelled, let s = iterator.next() else { return }
                 let isCritical = critical.contains(s.name)
                 let src = sources[s.name]
                 group.addTask {
@@ -591,6 +609,8 @@ final class FleetStore: ObservableObject {
     // MARK: - Result processing + flap dampening
 
     private func recordSweepSuccess(_ outcome: SweepOutcome, _ m: AgentMetrics) {
+        // A late answer from a sweep over a list that has since been replaced.
+        guard servers.contains(where: { $0.name == outcome.name }) else { return }
         recordSuccess(outcome.name, m)
         // Readings are real — SSH fetched them — but the token could not be
         // repaired, so say so rather than showing green.
@@ -754,6 +774,7 @@ final class FleetStore: ObservableObject {
     }
 
     private func recordFailure(_ name: String, _ error: Error) {
+        guard servers.contains(where: { $0.name == name }) else { return }
         var st = statuses[name] ?? RelayStatus(name: name)
         // Our own errors carry English text; anything else is described rather
         // than localized, so the card never shows a translated system string.
