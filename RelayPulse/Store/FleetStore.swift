@@ -637,6 +637,13 @@ final class FleetStore: ObservableObject {
         st.cpuCount = m.cpuCount
         st.state = healthy ? .online : .warn
         statuses[name] = st
+        // VPS Info: the box's month of traffic, keyed by its public IP so the
+        // rows of one box count it once.
+        if let host = servers.first(where: { $0.name == name })?.host {
+            VpsUsage.shared.note(m.publicIp?.isEmpty == false ? m.publicIp! : host,
+                                 rx: m.net?.rx, tx: m.net?.tx, uptime: m.uptime,
+                                 memTotalMB: m.mem?.totalMB, memUsedMB: m.mem?.usedMB)
+        }
         if wasOffline { notifyRecovered(name, anonHealthy: healthy, anonLabel: m.anonLabel) }
     }
 

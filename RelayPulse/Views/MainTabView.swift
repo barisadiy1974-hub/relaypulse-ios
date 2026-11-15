@@ -15,6 +15,8 @@ struct MainTabView: View {
                 Section {
                     row("Servers", "server.rack",
                         badge: fleet.servers.count) { DashboardView() }
+                    // Desktop's VPS Info: one row per machine, RAM and monthly traffic.
+                    row("VPS Info", "externaldrive.connected.to.line.below") { VpsInfoView() }
                 }
 
                 Section {
@@ -30,7 +32,10 @@ struct MainTabView: View {
                 Section {
                     if fleet.hasRelays {
                         row("Relay Config", "doc.badge.gearshape") { RelayConfigView() }
+                        row("MyFamily", "person.3") { FamilyView() }
                     }
+                    row("Add boxes", "plus.rectangle.on.rectangle") { BoxImportView() }
+                    row("Security", "lock.shield") { SecurityView() }
                     row("Settings", "gearshape") { SettingsView() }
                     row("Help", "questionmark.circle") { HelpView() }
                 }

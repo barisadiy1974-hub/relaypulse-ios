@@ -6,6 +6,9 @@ struct SettingsView: View {
     @EnvironmentObject var fleet: FleetStore
     @Environment(\.colorScheme) private var scheme
     @State private var showPicker = false
+    @State private var showPaste = false
+    @State private var pasteText = ""
+    @State private var info: String?
     @AppStorage("appearance") private var appearance = "auto"
     @State private var showAdd = false
     @State private var editing: Server?
@@ -81,6 +84,28 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // At the top, not under a list of hundreds of servers: replacing
+            // the list from the desktop export is the common job here.
+            if !fleet.demoMode {
+                Section {
+                    Button { showPicker = true } label: {
+                        Label("Import fleet file", systemImage: "square.and.arrow.down")
+                    }
+                    Button { showPaste = true } label: {
+                        Label("Paste fleet JSON", systemImage: "doc.on.clipboard")
+                    }
+                    NavigationLink { BoxImportView() } label: {
+                        Label("Add boxes with an SSH key", systemImage: "plus.rectangle.on.rectangle")
+                    }
+                    if let info { Text(info).font(.footnote).foregroundStyle(Theme.ok(scheme)) }
+                    if let error { Text(error).font(.footnote).foregroundStyle(Theme.err(scheme)) }
+                } header: {
+                    Text("Import")
+                } footer: {
+                    Text("A fleet file (desktop RelayPulse › Settings › Monitoring › Export for phone) replaces the whole server list. Delete the file afterwards: it can hold agent tokens.")
+                }
+            }
+
             Section {
                 // In demo mode these are sample relays, so the editing controls
                 // are not drawn at all rather than merely disabled: the rows set
@@ -282,10 +307,21 @@ struct SettingsView: View {
             if case .success(let urls) = result, let url = urls.first {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { try fleet.importConfig(from: try Data(contentsOf: url)); error = nil }
-                catch { self.error = SSHRunner.describe(error) }
+                do {
+                    try fleet.importConfig(from: try Data(contentsOf: url)); error = nil
+                    info = "Imported \(fleet.servers.count) servers."
+                } catch { self.error = SSHRunner.describe(error); info = nil }
             } else if case .failure(let e) = result {
                 error = SSHRunner.describe(e)
+            }
+        }
+        .sheet(isPresented: $showPaste) {
+            PasteSheet(text: $pasteText) { raw in
+                do {
+                    try fleet.importConfig(from: Data(raw.utf8)); error = nil
+                    info = "Imported \(fleet.servers.count) servers."
+                    pasteText = ""
+                } catch { self.error = "Import failed: \(SSHRunner.describe(error))"; info = nil }
             }
         }
         .confirmationDialog("Remove every server definition?", isPresented: $showClearConfirm, titleVisibility: .visible) {

@@ -142,6 +142,34 @@ struct RelayPulseApp: App {
 struct RootView: View {
     @EnvironmentObject var fleet: FleetStore
     @StateObject private var purchases = PurchaseStore()
+    /// A fleet file opened from Mail, Files or another app ("Open in RelayPulse").
+    @State private var incomingData: Data?
+    @State private var incomingCount = 0
+    @State private var showIncoming = false
+    @State private var incomingError: String?
+
+    /// Reads the file now (the URL may stop working later), asks before replacing.
+    private func open(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            // iOS copies an opened attachment to Documents/Inbox; it can hold
+            // agent tokens, so the copy does not stay on the phone.
+            if url.path.contains("/Inbox/") { try? FileManager.default.removeItem(at: url) }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let export = try JSONDecoder().decode(FleetExport.self, from: data)
+            guard !export.servers.isEmpty else {
+                throw NSError(domain: "RelayPulse", code: 1, userInfo: [NSLocalizedDescriptionKey: "No servers found in file"])
+            }
+            incomingData = data
+            incomingCount = export.servers.count
+            showIncoming = true
+        } catch {
+            incomingError = "This is not a RelayPulse fleet file: \(SSHRunner.describe(error))"
+        }
+    }
 
     var body: some View {
         // A seven-day full-fleet preview falls back to the permanent free
@@ -154,6 +182,23 @@ struct RootView: View {
             }
         }
         .environmentObject(purchases)
+        .onOpenURL { open($0) }
+        .alert("Replace your server list?", isPresented: $showIncoming) {
+            Button("Import \(incomingCount) servers") {
+                if let d = incomingData {
+                    do { try fleet.importConfig(from: d) } catch { incomingError = SSHRunner.describe(error) }
+                }
+                incomingData = nil
+            }
+            Button("Cancel", role: .cancel) { incomingData = nil }
+        } message: {
+            Text("The file has \(incomingCount) servers. They replace the \(fleet.servers.count) on this phone. Delete the file from your mail afterwards: it can hold agent tokens.")
+        }
+        .alert("Import failed", isPresented: Binding(get: { incomingError != nil }, set: { if !$0 { incomingError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(incomingError ?? "")
+        }
         .onAppear { fleet.isEntitled = purchases.hasFullFleetAccess }
         .onChange(of: purchases.isEntitled) { _ in fleet.isEntitled = purchases.hasFullFleetAccess }
         .onChange(of: purchases.trialEndsAt) { _ in fleet.isEntitled = purchases.hasFullFleetAccess }

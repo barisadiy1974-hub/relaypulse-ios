@@ -132,7 +132,7 @@ struct ImportView: View {
     }
 }
 
-private struct PasteSheet: View {
+struct PasteSheet: View {
     @Binding var text: String
     var onSubmit: (String) -> Void
     @Environment(\.dismiss) private var dismiss
