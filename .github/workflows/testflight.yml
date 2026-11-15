@@ -1,16 +1,21 @@
 # Builds, signs and uploads the app to App Store Connect (TestFlight) from a
 # cloud Mac. Started by pushing a tag testflight-<version>-<build> (or by hand
-# from Actions once this file is on main). Nothing goes to
-# App Review: the build lands in TestFlight, where internal testers (the
-# account owner) install it. Submitting for review stays a separate, manual
-# step in App Store Connect.
+# from Actions once this file is on main). Nothing goes to App Review: the
+# build lands in TestFlight, where internal testers (the account owner)
+# install it. Submitting for review stays a separate, manual step in
+# App Store Connect.
 #
-# Signing is Xcode's automatic (cloud) signing with an App Store Connect API
-# key, so no certificate or profile is kept here. Repository secrets:
-#   ASC_KEY_ID      the key's Key ID
-#   ASC_ISSUER_ID   the Issuer ID shown above the keys list
-#   ASC_KEY_P8      the whole AuthKey_XXXX.p8 file
-# The key needs the Admin role (cloud-managed distribution certificate).
+# Signing is manual with the Apple Distribution certificate and the two
+# App Store profiles made on 15 Nov 2026 (the old MacBook's certificates were
+# revoked). The upload uses an App Store Connect API key (App Manager role).
+# Repository secrets (never printed):
+#   DIST_P12_BASE64        base64 of distribution.p12 (key + certificate)
+#   DIST_P12_PASSWORD      its password
+#   PROFILE_APP_BASE64     base64 of RelayPulse_AppStore_v19.mobileprovision
+#   PROFILE_WIDGET_BASE64  base64 of RelayPulse_Widget_AppStore_v19.mobileprovision
+#   ASC_KEY_ID             the API key's Key ID
+#   ASC_ISSUER_ID          the Issuer ID shown above the keys list
+#   ASC_KEY_P8             the whole AuthKey_XXXX.p8 file
 name: TestFlight
 
 on:
@@ -28,27 +33,47 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
-      - name: API key
+      - name: Certificate, profiles and API key
         env:
+          DIST_P12_BASE64: ${{ secrets.DIST_P12_BASE64 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          PROFILE_APP_BASE64: ${{ secrets.PROFILE_APP_BASE64 }}
+          PROFILE_WIDGET_BASE64: ${{ secrets.PROFILE_WIDGET_BASE64 }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
         run: |
-          test -n "$ASC_KEY_P8" && test -n "$ASC_KEY_ID" || { echo "ASC_KEY_ID / ASC_KEY_P8 secrets are missing"; exit 1; }
+          for v in DIST_P12_BASE64 DIST_P12_PASSWORD PROFILE_APP_BASE64 PROFILE_WIDGET_BASE64 ASC_KEY_P8 ASC_KEY_ID; do
+            test -n "${!v}" || { echo "secret $v is missing"; exit 1; }
+          done
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KCPW=$(openssl rand -hex 16)
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          printf '%s' "$DIST_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$DIST_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/dist.p12"
+          echo "identities: $(security find-identity -v -p codesigning "$KC" | grep -c 'Apple Distribution')"
+          PD="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PD"
+          for p in PROFILE_APP_BASE64 PROFILE_WIDGET_BASE64; do
+            printf '%s' "${!p}" | base64 --decode > "$RUNNER_TEMP/p.mobileprovision"
+            security cms -D -i "$RUNNER_TEMP/p.mobileprovision" > "$RUNNER_TEMP/p.plist"
+            U=$(plutil -extract UUID raw "$RUNNER_TEMP/p.plist")
+            cp "$RUNNER_TEMP/p.mobileprovision" "$PD/$U.mobileprovision"
+            echo "profile installed: $(plutil -extract Name raw "$RUNNER_TEMP/p.plist")"
+          done
+          rm -f "$RUNNER_TEMP/p.mobileprovision" "$RUNNER_TEMP/p.plist"
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
       - name: Archive (signed)
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -o pipefail
           xcodebuild -project RelayPulse.xcodeproj -scheme RelayPulse \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/RelayPulse.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             archive 2>&1 | tee /tmp/archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" /tmp/archive.log
       - name: Upload to App Store Connect
@@ -59,9 +84,8 @@ jobs:
           set -o pipefail
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/RelayPulse.xcarchive" \
-            -exportOptionsPlist ExportOptions-upload.plist \
+            -exportOptionsPlist ExportOptions-manual.plist \
             -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee /tmp/export.log | grep -E "error|Upload|EXPORT (SUCCEEDED|FAILED)" || true
@@ -69,6 +93,9 @@ jobs:
       - name: Log on failure
         if: failure()
         run: grep -h -E "error|Signing|provision|certificate" /tmp/archive.log /tmp/export.log 2>/dev/null | sort -u | head -60 || true
-      - name: Remove the key
+      - name: Remove key, certificate and profiles
         if: always()
-        run: rm -rf "$RUNNER_TEMP/keys"
+        run: |
+          rm -rf "$RUNNER_TEMP/keys"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision
