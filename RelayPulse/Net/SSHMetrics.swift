@@ -67,7 +67,9 @@ actor SSHMetrics {
     /// The only reading path for a server without an agent, so it is not
     /// rationed like the fallback below and it reports why it failed.
     func fetchDirect(_ server: Server) async throws -> AgentMetrics {
-        let r = try await SSHRunner.shared.run(RelayScripts.metrics, on: server, timeout: 15)
+        // 25 s like the poll fallback above: a loaded agentless box needs the
+        // same room to answer before it is called unreachable.
+        let r = try await SSHRunner.shared.run(RelayScripts.metrics, on: server, timeout: 25)
         guard let line = r.stdout
             .split(separator: "\n")
             .last(where: { $0.hasPrefix("{") && $0.hasSuffix("}") }),
@@ -91,7 +93,13 @@ actor SSHMetrics {
             return nil
         }
         do {
-            let r = try await SSHRunner.shared.run(RelayScripts.metrics, on: server, timeout: 12)
+            // 2026-12-06: 12 -> 25 s, matching desktop monitor.js. A loaded box
+            // (many relays, high anon CPU load) can take well over 12 s to run
+            // the metrics script over SSH; at 12 s the poll failed and marched a
+            // healthy relay toward offline even though SSH itself answered. The
+            // per-sweep SSH budget and the poll interval are unchanged, so this
+            // adds no extra connections.
+            let r = try await SSHRunner.shared.run(RelayScripts.metrics, on: server, timeout: 25)
             // The script prints one JSON object; anything else (login banners,
             // "python3: not found") is not usable and must not be treated as a
             // successful poll.
