@@ -86,7 +86,8 @@ enum DemoFleet {
         r.staking = Staking(stakes: [Stake(family: wallet, amount: 1500, own: true)], perHour: 0.0225, apr: 0.1314, poolPerHour: 208,
                             networkStaked: 14_000_000, eligible: 13_900_000, perToken: 0.000015, running: 0.5, share: 0.05,
                             earned: 61.2, unclaimed: 4.1, family: FamilyStake(own: 1500, others: 9000, stakers: 4))
-        r.claims = [(75, 90.0, 6.0), (52, 118, 11), (30, 126, 14), (9, 131, 15)].enumerated().map { i, c in
+        let past: [(Int, Double, Double)] = [(75, 90, 6), (52, 118, 11), (30, 126, 14), (9, 131, 15)]
+        r.claims = past.enumerated().map { i, c in
             Claim(ts: hour - Double(c.0) * 86_400, block: i, logIndex: 0, total: c.1 + c.2, redeemed: true, relay: c.1, staking: c.2)
         }
         cachedRewards = r
