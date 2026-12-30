@@ -35,19 +35,13 @@ enum DemoFleet {
             Server(name: b.name, host: b.host, agentPort: 19191,
                    agentScheme: "https", agentToken: "demo",
                    sshUser: "root", sshPort: 22,
-                   fingerprint: showsRelays ? fingerprint(i) : "")
+                   fingerprint: fingerprint(i))
         }
     }
-
-    /// The sample fleet is plain servers, so nothing about relays shows on it.
-    /// The UI test turns this on to look at the uptime chips; the "Demo data"
-    /// banner stays either way.
-    static var showsRelays: Bool { UserDefaults.standard.bool(forKey: "demoRelays") }
 
     private static func fingerprint(_ i: Int) -> String { String(repeating: String(format: "%02X", 160 + i), count: 20) }
 
     static var uptime: UptimeState {
-        guard showsRelays else { return UptimeState() }
         let hour = (Date().timeIntervalSince1970 / 3600).rounded(.down) * 3600
         // 01:00 to 23:00 UTC, so the sample never lands on the midnight round.
         let ts = Int(hour / 3600) % 24 == 0 ? hour - 3600 : hour
@@ -64,6 +58,41 @@ enum DemoFleet {
         st.take(round(ts, days))
         return st
     }
+
+    /// Sample rewards. Made-up numbers under the "Demo data" banner; a new set
+    /// is built at most once an hour.
+    static var rewards: Rewards {
+        let hour = (Date().timeIntervalSince1970 / 3600).rounded(.down) * 3600
+        if let c = cachedRewards, c.round.ts == hour { return c }
+        let wallet = "0x" + String(repeating: "d0", count: 20)
+        var history = RewardHistory()
+        var round = RewardRound(slot: 0, ts: hour, period: 3600, networkTotal: 208, netNetwork: 0, byFp: [:])
+        let up = uptime.days
+        for h in stride(from: 167, through: 0, by: -1) {
+            let wave = sin(Double(h) / 9) * 0.006 + (h % 31 == 0 ? 0.03 : 0)
+            var by: [String: RewardEntry] = [:]
+            for i in blueprint.indices where i != 8 {
+                by[fingerprint(i)] = RewardEntry(address: wallet, total: (0.021 + Double(i % 4) * 0.004) * (1 + wave), hardware: false, exitBonus: i % 3 == 0,
+                                                 streak: up[fingerprint(i)] ?? 0, familySize: 9, familyMult: 1.09,
+                                                 locationSize: i % 2 == 0 ? 3 : 140, locationMult: i % 2 == 0 ? 1 : 0.72, networkRating: 20_000)
+            }
+            round = RewardRound(slot: 5000 - h, ts: hour - Double(h) * 3600, period: 3600, networkTotal: 208,
+                                netNetwork: 110_000_000 * (1 - wave), byFp: by)
+            history.add(round, [wallet])
+        }
+        var r = Rewards(round: round, wallets: [wallet], history: history)
+        r.prices = ["usd": 0.5, "eur": 0.46]
+        r.claimable = 38.4
+        r.staking = Staking(stakes: [Stake(family: wallet, amount: 1500, own: true)], perHour: 0.0225, apr: 0.1314, poolPerHour: 208,
+                            networkStaked: 14_000_000, eligible: 13_900_000, perToken: 0.000015, running: 0.5, share: 0.05,
+                            earned: 61.2, unclaimed: 4.1, family: FamilyStake(own: 1500, others: 9000, stakers: 4))
+        r.claims = [(75, 90.0, 6.0), (52, 118, 11), (30, 126, 14), (9, 131, 15)].enumerated().map { i, c in
+            Claim(ts: hour - Double(c.0) * 86_400, block: i, logIndex: 0, total: c.1 + c.2, redeemed: true, relay: c.1, staking: c.2)
+        }
+        cachedRewards = r
+        return r
+    }
+    private static var cachedRewards: Rewards?
 
     /// Sample bills, dated from today so the page always has something coming up.
     static var payments: [ServerPayment] {

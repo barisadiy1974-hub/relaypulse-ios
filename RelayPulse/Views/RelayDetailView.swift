@@ -3,10 +3,12 @@ import SwiftUI
 struct RelayDetailView: View {
     @EnvironmentObject var fleet: FleetStore
     @EnvironmentObject var ai: AppSettings
-    @ObservedObject private var uptime = UptimeStore.shared
+    @ObservedObject private var uptime = NetworkStore.shared
     @Environment(\.colorScheme) private var scheme
     let server: Server
     @State private var checking = false
+    @Environment(\.openURL) private var openURL
+    @AppStorage("walletApp") private var walletApp = "metamask"
     @State private var showEdit = false
     @State private var diagnosing = false
     @State private var suggestion: AIFixer.Suggestion?
@@ -89,6 +91,24 @@ struct RelayDetailView: View {
                     ("Load avg", status.load.map { l in l.count == 3 ? String(format: "%.2f  %.2f  %.2f", l[0], l[1], l[2]) : "—" } ?? "—"),
                     ("Uptime", status.uptime ?? "—"),
                 ])
+
+                if let line = RewardLine(server, uptime.rewards) {
+                    PanelCard {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("REWARDS").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted(scheme))
+                            Text(line.text).font(.footnote).foregroundStyle(line.earns ? Theme.ok(scheme) : Theme.warn(scheme))
+                            if let m = line.multipliers { Text(m).font(.caption).foregroundStyle(Theme.muted(scheme)) }
+                            if uptime.rewards?.notLocked.contains(server.fingerprint.uppercased()) == true {
+                                Button("Copy fingerprint and open the dashboard") {
+                                    UIPasteboard.general.string = server.fingerprint
+                                    openURL(ClaimLinks.url(walletApp))
+                                }
+                                .font(.footnote.weight(.semibold))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
 
                 if let u = UptimeLine(server, uptime) {
                     infoCard("Official uptime", [

@@ -38,3 +38,10 @@ jobs:
             RelayPulse/Models/SweepOrder.swift RelayPulse/Models/Server.swift \
             scripts/uptime-selfcheck.swift
           /tmp/rp-uptime
+      - name: Rewards
+        run: |
+          swiftc -Onone -o /tmp/rp-rewards \
+            RelayPulse/Models/UptimeDays.swift RelayPulse/Models/Rewards.swift \
+            RelayPulse/Models/SweepOrder.swift RelayPulse/Models/Server.swift \
+            scripts/rewards-selfcheck.swift
+          /tmp/rp-rewards

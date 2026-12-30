@@ -9,7 +9,7 @@ struct DashboardView: View {
     @State private var showAdd = false
     @State private var showUnlock = false
 
-    @ObservedObject private var uptime = UptimeStore.shared
+    @ObservedObject private var uptime = NetworkStore.shared
     @State private var pick: UptimePick?
 
     enum RelayFilter { case all, online, attention, pending }
@@ -103,7 +103,22 @@ struct DashboardView: View {
                                      uptimeDays: average(lines))
 
                     // Offered once, where the relays are; it stays off until tapped.
-                    if fleet.hasRelays && !uptime.enabled && !hideUptimeOffer { uptimeOffer }
+                    if fleet.hasRelays && !uptime.isOn && !hideUptimeOffer { NetworkOffer { hideUptimeOffer = true } }
+                    if let r = uptime.rewards {
+                        NavigationLink { RewardsView() } label: {
+                            PanelCard(stateColor: Theme.warn(scheme)) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("ANYONE rewards").font(.footnote.weight(.semibold)).foregroundStyle(Theme.text(scheme))
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.muted(scheme))
+                                    }
+                                    RewardSummary(r: r)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if uptime.isOn {
                         let resets = resetList(pool)
                         if !resets.isEmpty { StreakResetBanner(resets: resets) }
@@ -143,7 +158,8 @@ struct DashboardView: View {
                         NavigationLink {
                             RelayDetailView(server: server)
                         } label: {
-                            RelayCardView(server: server, status: fleet.status(for: server), uptime: lines[server.name])
+                            RelayCardView(server: server, status: fleet.status(for: server), uptime: lines[server.name],
+                                          reward: RewardLine(server, uptime.rewards))
                         }
                         .buttonStyle(.plain)
                     }
@@ -189,27 +205,6 @@ struct DashboardView: View {
     }
 
     @AppStorage("hideUptimeOffer") private var hideUptimeOffer = false
-
-    private var uptimeOffer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("See each relay's official uptime days?").font(.footnote.weight(.semibold))
-            Text("Reads them once an hour from Anyone's public gateway. To ask, the app sends your relays' fingerprints and their public wallet address there. You can turn it off in Settings.")
-                .font(.caption).foregroundStyle(Theme.muted(scheme))
-            HStack {
-                Button("Turn on") {
-                    uptime.setEnabled(true)
-                    Task { await uptime.refresh(fleet.servers, force: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                Button("Not now") { hideUptimeOffer = true }.buttonStyle(.bordered)
-            }
-            .font(.footnote.weight(.semibold))
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accent(scheme).opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
 
     private func average(_ lines: [String: UptimeLine]) -> Double? {
         let d = lines.values.compactMap(\.days)

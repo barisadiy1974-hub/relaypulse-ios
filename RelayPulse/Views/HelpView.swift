@@ -129,6 +129,8 @@ struct HelpView: View {
                 helpRow("Payments", "What each server costs and when it is due. Prices come along with a fleet file from the desktop app, or type them here: tap a server. Paid moves the date one month on; it does not pay anything. Kept on this phone only.")
                 helpRow("VPS Info", "One row per server: memory, traffic this month and where it will end up.")
                 helpRow("Check now", "On a server's page: reads that one server at once.")
+                helpRow("Rewards", "Anyone relays only, off until you turn it on in Settings. What the network's latest round paid, why it changed, the chart, staking and past claims. The app only reads public data; claiming happens on Anyone's dashboard with your own wallet.")
+                helpRow("Profit / Cost", "Server prices against the average income of the last days. An estimate: rounds are recorded only while the app runs, and prices move.")
                 helpRow("Official uptime", "Anyone relays only, off until you turn it on in Settings. Days in a row the network counted a relay as up: 1 point from the start, 2 after 3 days, 3 after 14, 5 after 45. The chips above the list show only the relays with that many points.")
             } header: {
                 Text("Costs and uptime")

@@ -4,7 +4,7 @@ import UserNotifications
 
 struct SettingsView: View {
     @EnvironmentObject var fleet: FleetStore
-    @ObservedObject private var uptime = UptimeStore.shared
+    @ObservedObject private var uptime = NetworkStore.shared
     /// The same file picker serves both imports: the whole list, or only tokens.
     @State private var tokensOnly = false
     @Environment(\.colorScheme) private var scheme
@@ -192,18 +192,18 @@ struct SettingsView: View {
                     set: { fleet.offlineAfter = $0; fleet.persistSettings() }), in: 1...5)
             }
 
-            if fleet.hasRelays {
+            if fleet.hasRelays || fleet.demoMode {
                 Section {
-                    LabeledRow("Uptime days", value: uptime.enabled ? "On" : "Off")
-                    Button(uptime.enabled ? "Turn off" : "Turn on") {
-                        uptime.setEnabled(!uptime.enabled)
-                        if uptime.enabled { Task { await uptime.refresh(fleet.servers, force: true) } }
+                    LabeledRow("Uptime and rewards", value: uptime.isOn ? "On" : "Off")
+                    Button(uptime.isOn ? "Turn off" : "Turn on") {
+                        uptime.setEnabled(!uptime.isOn)
+                        if uptime.isOn { Task { await uptime.refresh(fleet.servers, force: true) } }
                     }
                     if let e = uptime.error { Text(e).font(.footnote).foregroundStyle(Theme.warn(scheme)) }
                 } header: {
-                    Text("Official uptime (Anyone relays)")
+                    Text("Anyone network")
                 } footer: {
-                    Text("Reads once an hour how many days in a row Anyone's network has counted each relay as up. To ask, the app sends your relays' fingerprints and the public wallet address they are listed under to Anyone's public gateway (hb.anyone.tech). Nothing is sent while this is off.")
+                    Text("For Anyone relays: official uptime days, hourly rewards, staking and past claims, read from public sources (hb.anyone.tech, coingecko.com for the price, public Ethereum servers and blockscout.com). To ask, the app sends your relays' fingerprints and the public wallet address they are listed under. It never sees a wallet key. Nothing is sent while this is off; turning it off deletes what was stored.")
                 }
             }
 

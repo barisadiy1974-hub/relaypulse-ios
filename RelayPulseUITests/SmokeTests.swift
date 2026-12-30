@@ -112,6 +112,21 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Per month"].waitForExistence(timeout: 5), "payments page opens")
         shot("12-payments")
         back(app)
+        open(app, "Rewards")
+        XCTAssertTrue(app.staticTexts["ANYONE rewards"].waitForExistence(timeout: 5), "rewards page opens")
+        shot("15-rewards")
+        app.swipeUp()
+        for t in ["Staking", "Claim history", "Locations"] {
+            let b = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", t)).firstMatch
+            if b.exists && b.isHittable { b.tap() }
+        }
+        shot("16-rewards-open")
+        app.swipeUp()
+        shot("17-rewards-end")
+        back(app)
+        open(app, "Profit / Cost")
+        shot("18-profit")
+        back(app)
         if !app.staticTexts["Settings"].firstMatch.waitForExistence(timeout: 5) { app.swipeUp() }
         open(app, "Settings")
         shot("13-settings")

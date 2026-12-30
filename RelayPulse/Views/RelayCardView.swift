@@ -7,6 +7,8 @@ struct RelayCardView: View {
     let status: RelayStatus
     /// Official uptime days in the network's latest round; nil = nothing to say.
     var uptime: UptimeLine? = nil
+    /// What it earned in the latest round.
+    var reward: RewardLine? = nil
 
     private var sc: Color { status.state.color(scheme) }
 
@@ -68,6 +70,14 @@ struct RelayCardView: View {
                             .foregroundStyle(status.state == .warn ? Theme.warn(scheme) : Theme.muted(scheme))
                             .lineLimit(2)
                     }
+                }
+                if let reward {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reward.text).foregroundStyle(reward.earns ? Theme.ok(scheme) : Theme.warn(scheme))
+                        if let m = reward.multipliers { Text(m).foregroundStyle(reward.crowded ? Theme.warn(scheme) : Theme.muted(scheme)) }
+                    }
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
                 }
                 if let uptime {
                     HStack(spacing: 5) {

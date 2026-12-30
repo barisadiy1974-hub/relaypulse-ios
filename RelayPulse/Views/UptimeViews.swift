@@ -11,10 +11,10 @@ struct UptimeLine {
     /// Nil when there is nothing to say: turned off, no round read yet, or a
     /// server that is not a relay.
     @MainActor
-    init?(_ server: Server, _ store: UptimeStore) {
+    init?(_ server: Server, _ store: NetworkStore) {
         let fp = server.fingerprint.uppercased()
         let state = store.state
-        guard store.isOn, !state.isEmpty, UptimeDays.isFingerprint(fp) else { return nil }
+        guard store.isOn, !state.isEmpty, !state.days.isEmpty, UptimeDays.isFingerprint(fp) else { return nil }
         days = state.days[fp]
         points = state.points(fp)
         leftDays = days.flatMap(UptimeDays.daysToLevelUp)
@@ -25,6 +25,31 @@ struct UptimeLine {
         var t = "Official uptime \(days) d · \(points) pt\(points == 1 ? "" : "s")"
         if let leftDays, let n = UptimeDays.next(days) { t += " · \(n.points) pts in \(leftDays) d" }
         return t
+    }
+}
+
+/// What one relay earned in the latest round, as its card says it.
+struct RewardLine {
+    let text: String
+    let earns: Bool
+    let multipliers: String?
+    let crowded: Bool
+
+    init?(_ server: Server, _ r: Rewards?) {
+        let fp = server.fingerprint.uppercased()
+        guard let r, UptimeDays.isFingerprint(fp) else { return nil }
+        guard let e = r.round.byFp[fp] else {
+            text = r.notLocked.contains(fp) ? "No rewards: not locked on the Anyone dashboard" : "No rewards in the latest round"
+            earns = false; multipliers = nil; crowded = false
+            return
+        }
+        let x = r.round.perHour(e.total)
+        text = "\(RewardText.anyone(x)) ANYONE/h \(RewardText.usd(x, r.usd))" + (e.hardware ? " · hardware" : e.exitBonus ? " · exit" : "")
+        earns = x > 0
+        crowded = e.locationMult > 0 && e.locationMult < 0.8
+        let m = [e.familyMult > 0 ? "Family ×\(RewardText.num(e.familyMult, 2)) (\(e.familySize))" : nil,
+                 e.locationMult > 0 ? "Location ×\(RewardText.num(e.locationMult, 2)) (\(e.locationSize))" : nil].compactMap { $0 }
+        multipliers = m.isEmpty ? nil : m.joined(separator: " · ")
     }
 }
 

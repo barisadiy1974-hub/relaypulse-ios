@@ -274,10 +274,16 @@ final class FleetStore: ObservableObject {
     /// imported fleet sat on "Pending" until the old list's sweep had timed out
     /// host by host, which with a stale list of cancelled boxes took many minutes
     /// and looked like the app could not connect at all (seen 2026-11-15).
-    private func restartPolling() {
-        timer?.cancel(); timer = nil
+    /// A sweep still running belongs to a list that is gone: it may not judge
+    /// or save anything any more.
+    private func dropSweep() {
         sweepGeneration += 1
         isPolling = false
+    }
+
+    private func restartPolling() {
+        timer?.cancel(); timer = nil
+        dropSweep()
         lastSweep = nil
         startPolling()
     }
@@ -285,11 +291,12 @@ final class FleetStore: ObservableObject {
     func clearConfig() {
         guard !demoMode else { return }
         timer?.cancel(); timer = nil
+        dropSweep()
         for s in servers { SSHKeyStore.setPassword("", for: s.name) }
         servers = []; statuses = [:]; samples = [:]; lastSweep = nil; relayHosts = []; refusals = [:]
         ServerStorage.clear()
         PaymentStore.shared.clear()
-        UptimeStore.shared.clear()
+        NetworkStore.shared.clear()
         saveFailMemory()
     }
 
@@ -360,6 +367,7 @@ final class FleetStore: ObservableObject {
     /// Demo acilinca uydurma filo yuklenir; kapaninca kaydedilmis gercek
     /// yapilandirmaya donulur.
     func applyDemoMode() {
+        dropSweep()
         if demoMode {
             stopPolling()
             servers = DemoFleet.servers
@@ -658,7 +666,7 @@ final class FleetStore: ObservableObject {
         // the background either: iOS would cut it off half way.
         if UIApplication.shared.applicationState != .background {
             let list = servers
-            Task { await UptimeStore.shared.refresh(list) }
+            Task { await NetworkStore.shared.refresh(list) }
         }
     }
 
@@ -705,10 +713,16 @@ final class FleetStore: ObservableObject {
         guard !demoMode, let s = servers.first(where: { $0.name == server.name }) else { return }
         refusals[s.name] = nil
         let src = agentSource(for: s)
+        let generation = sweepGeneration
         do {
-            recordSuccess(s.name, try await FleetStore.readOnce(s, source: src))
+            let m = try await FleetStore.readOnce(s, source: src)
+            guard generation == sweepGeneration, servers.contains(where: { $0.name == s.name }) else { return }
+            recordSuccess(s.name, m)
         } catch {
-            if s.usesAgent, SSHKeyStore.canLogin(s), let m = try? await SSHMetrics.shared.fetchDirect(s) {
+            var viaSSH: AgentMetrics?
+            if s.usesAgent, SSHKeyStore.canLogin(s) { viaSSH = try? await SSHMetrics.shared.fetchDirect(s) }
+            guard generation == sweepGeneration, servers.contains(where: { $0.name == s.name }) else { return }
+            if let m = viaSSH {
                 recordSuccess(s.name, m)
                 switch error as? AgentError {
                 case .badToken?: markTokenStale(s.name)

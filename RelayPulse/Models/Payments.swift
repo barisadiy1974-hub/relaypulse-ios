@@ -113,6 +113,8 @@ enum PaymentRules {
             var n = f
             if let i = left.firstIndex(where: { !Set($0.hosts).isDisjoint(with: f.hosts) }) {
                 let old = left.remove(at: i)
+                // Two entries that turned out to be one machine count once.
+                left.removeAll { !Set($0.hosts).isDisjoint(with: f.hosts) }
                 n.id = old.id
                 if n.price == 0 { n.price = old.price; n.currency = old.currency }
                 if n.provider.isEmpty { n.provider = old.provider }

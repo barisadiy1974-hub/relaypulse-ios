@@ -18,6 +18,10 @@ struct MainTabView: View {
                     // Desktop's VPS Info: one row per machine, RAM and monthly traffic.
                     row("VPS Info", "externaldrive.connected.to.line.below") { VpsInfoView() }
                     row("Payments", "creditcard") { PaymentsView() }
+                    if fleet.hasRelays || fleet.demoMode {
+                        row("Rewards", "chart.bar") { RewardsView() }
+                        row("Profit / Cost", "chart.pie") { ProfitView() }
+                    }
                 }
 
                 Section {
