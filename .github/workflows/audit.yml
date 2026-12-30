@@ -11,6 +11,18 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The checks that need nothing from Apple also run on Linux, which rarely queues.
+  logic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Uptime, payments, sweep order, rewards
+        run: |
+          swift --version
+          M=RelayPulse/Models
+          swiftc -Onone -o /tmp/u $M/UptimeDays.swift $M/Payments.swift $M/SweepOrder.swift $M/Server.swift scripts/uptime-selfcheck.swift
+          swiftc -Onone -o /tmp/r $M/UptimeDays.swift $M/Rewards.swift $M/SweepOrder.swift $M/Server.swift scripts/rewards-selfcheck.swift
+          /tmp/u && /tmp/r
   audit:
     runs-on: macos-latest
     steps:
