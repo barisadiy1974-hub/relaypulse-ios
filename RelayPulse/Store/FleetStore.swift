@@ -54,6 +54,9 @@ final class FleetStore: ObservableObject {
     /// True while iOS reports this device has no usable network path. A phone in
     /// a tunnel is the commonest cause of "all my servers went down at once".
     @Published private(set) var deviceOffline = false
+    /// On mobile data: a 5G <-> LTE hand-over cuts every connection open at
+    /// that moment, so fewer are opened at once.
+    private var onCellular = false
 
     private let pathMonitor = NWPathMonitor()
     @Published private(set) var lastSweep: Date? { didSet { publishWidgetSummary(sweepDone: true) } }
@@ -88,6 +91,18 @@ final class FleetStore: ObservableObject {
     private struct Sample { var rx: Double; var tx: Double; var cpuIdle: Double; var cpuTotal: Double; var at: Date }
     private var samples: [String: Sample] = [:]
 
+    /// A refused login is not an outage and will not fix itself, and repeating
+    /// the same wrong password every sweep is what fail2ban bans for. The card
+    /// says so at once and the server is left alone for a while, or until its
+    /// login changes (`login` is a hash of the key, password, user and address).
+    private struct Refusal { let at: Date; let login: Int }
+    private var refusals: [String: Refusal] = [:]
+    private static let loginRetry: TimeInterval = 30 * 60
+
+    /// When the app last went to the background: iOS cuts open connections
+    /// then, which says nothing about the servers.
+    private var backgroundedAt = Date.distantPast
+
     private var timer: Task<Void, Never>?
 
     private var demoTimer: Task<Void, Never>?
@@ -96,12 +111,14 @@ final class FleetStore: ObservableObject {
     init() {
         if let export = ServerStorage.load() {
             apply(export, persist: false)
+            if !demoMode { restoreFailMemory() }
         }
         // Watch the phone's own connection. Without this the app cannot tell
         // "the servers are down" from "I am in a tunnel", and it wakes the
         // operator for the second one.
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in self?.deviceOffline = path.status != .satisfied }
+            let offline = path.status != .satisfied, cellular = path.usesInterfaceType(.cellular)
+            Task { @MainActor in self?.deviceOffline = offline; self?.onCellular = cellular }
         }
         pathMonitor.start(queue: DispatchQueue(label: "relaypulse.path"))
     }
@@ -212,12 +229,45 @@ final class FleetStore: ObservableObject {
             throw NSError(domain: "RelayPulse", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "No servers found in file"])
         }
+        var fleetFile = export
         // Importing a real fleet is an unambiguous "done looking around".
         // Leaving demo on would show the imported relays next to demo statuses
         // that a ticker keeps overwriting every 5s.
         if demoMode { demoMode = false }
-        apply(export)
+        // An export made while the desktop was still reading fingerprints has
+        // none; a server on the same host keeps the one this phone knew.
+        let known = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        fleetFile.servers = export.servers.map { s in
+            guard s.fingerprint.isEmpty, let old = known[s.name], old.host == s.host else { return s }
+            var kept = s
+            kept.fingerprint = old.fingerprint
+            return kept
+        }
+        apply(fleetFile)
+        PaymentStore.shared.importFrom(data, fleet: servers)
         restartPolling()
+    }
+
+    /// Takes only the agent details from a newer export and leaves everything
+    /// else on the phone alone. The desktop gives a reinstalled agent a new
+    /// token; replacing the whole list for that would undo edits made here.
+    /// Returns how many servers changed.
+    func updateTokens(from data: Data) throws -> Int {
+        guard !demoMode else { return 0 }
+        let export = try JSONDecoder().decode(FleetExport.self, from: data)
+        let byName = Dictionary(export.servers.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        var changed = 0
+        for i in servers.indices {
+            guard let n = byName[servers[i].name], n.host == servers[i].host else { continue }
+            var s = servers[i]
+            if s.fingerprint.isEmpty { s.fingerprint = n.fingerprint }
+            if !n.agentToken.isEmpty && n.agentPort > 0 {
+                s.agentToken = n.agentToken; s.agentPort = n.agentPort; s.agentScheme = n.agentScheme
+            }
+            if s != servers[i] { servers[i] = s; changed += 1 }
+        }
+        if changed > 0 { persistCurrent(); restartPolling() }
+        return changed
     }
 
     /// Drops the sweep in flight and reads the new list at once. Before this an
@@ -236,8 +286,11 @@ final class FleetStore: ObservableObject {
         guard !demoMode else { return }
         timer?.cancel(); timer = nil
         for s in servers { SSHKeyStore.setPassword("", for: s.name) }
-        servers = []; statuses = [:]; samples = [:]; lastSweep = nil; relayHosts = []
+        servers = []; statuses = [:]; samples = [:]; lastSweep = nil; relayHosts = []; refusals = [:]
         ServerStorage.clear()
+        PaymentStore.shared.clear()
+        UptimeStore.shared.clear()
+        saveFailMemory()
     }
 
     // MARK: - Add / edit / remove relay
@@ -317,7 +370,7 @@ final class FleetStore: ObservableObject {
             stopDemoTicker()
             statuses = [:]
             servers = []
-            if let export = ServerStorage.load() { apply(export, persist: false) }
+            if let export = ServerStorage.load() { apply(export, persist: false); restoreFailMemory() }
             startPolling()
         }
     }
@@ -351,6 +404,13 @@ final class FleetStore: ObservableObject {
                 if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
             }
             while !Task.isCancelled {
+                // A sweep cut short by the background can still be winding down;
+                // skipping this one would leave the list unread for a whole interval.
+                var waited = 0
+                while await MainActor.run(body: { self?.isPolling ?? false }), waited < 90, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    waited += 1
+                }
                 await self?.sweep()
                 let secs = await MainActor.run { self?.pollSec ?? 120 }
                 try? await Task.sleep(nanoseconds: UInt64(secs) * 1_000_000_000)
@@ -360,6 +420,7 @@ final class FleetStore: ObservableObject {
 
     func stopPolling() {
         timer?.cancel(); timer = nil
+        backgroundedAt = Date()
     }
 
     func sweep() async {
@@ -387,7 +448,7 @@ final class FleetStore: ObservableObject {
         await sweep(targets)
     }
 
-    private func sweep(_ targets: [Server]) async {
+    private func sweep(_ wanted: [Server]) async {
         guard !demoMode else { return }   // demo veride ag baglantisi kurulmaz
         guard !isPolling, isConfigured else { return }
         // No network here means every request would fail and every relay would
@@ -398,7 +459,17 @@ final class FleetStore: ObservableObject {
         }
         isPolling = true
         let generation = sweepGeneration
+        let startedAt = Date()
         defer { if generation == sweepGeneration { isPolling = false } }
+
+        // Servers that failed last time go first: each costs up to a minute of
+        // timeouts, and at the back of the queue they made one long tail after
+        // every healthy card was in. Within each group one provider's servers
+        // are spread apart.
+        let due = wanted.filter { !isRefused($0) }
+        let targets = SweepOrder.spread(due.filter { (statuses[$0.name]?.fails ?? 0) > 0 })
+            + SweepOrder.spread(due.filter { (statuses[$0.name]?.fails ?? 0) == 0 })
+        let failedBefore = Set(targets.filter { (statuses[$0.name]?.fails ?? 0) > 0 }.map(\.name))
 
         if let bridge {
             do {
@@ -406,10 +477,10 @@ final class FleetStore: ObservableObject {
                 let byName = Dictionary(uniqueKeysWithValues: payload.relays.map { ($0.name, $0) })
                 for s in targets {
                     if let r = byName[s.name] { recordBridgeSuccess(r) }
-                    else { recordFailure(s.name, BridgeClient.BridgeError.decode("relay missing from Mac snapshot")) }
+                    else { await recordFailure(s, BridgeClient.BridgeError.decode("relay missing from Mac snapshot"), confirm: false) }
                 }
             } catch {
-                for s in targets { recordFailure(s.name, error) }
+                for s in targets { await recordFailure(s, error, confirm: false) }
             }
             lastSweep = Date()
             return
@@ -432,10 +503,11 @@ final class FleetStore: ObservableObject {
         // relays that could not be repaired, so the SSH fallback does not
         // quietly cover for a dead token forever — the card would look perfect
         // and the relay would vanish the day the SSH key changed.
-        await withTaskGroup(of: SweepOutcome.self) { group in
+        let window = onCellular ? 4 : 10
+        let outcomes = await withTaskGroup(of: SweepOutcome.self, returning: [SweepOutcome].self) { group in
             var iterator = targets.makeIterator()
             // Simultaneous TLS handshakes to 143 hosts caused transient errors — window of 10.
-            let maxInFlight = 10
+            let maxInFlight = window
 
             func addNext() {
                 guard !Task.isCancelled, let s = iterator.next() else { return }
@@ -522,46 +594,222 @@ final class FleetStore: ObservableObject {
                         }
                     }
                 }
+                else if !outcome.rateRead, case .failure(let e) = outcome.result {
+                    noteNoAnswer(outcome.name, e)
+                }
                 if !outcome.rateRead { outcomes.append(outcome) }
                 addNext()
             }
+            return outcomes
+        }
 
-            // Judged over the whole sweep, not relay by relay: when this many
-            // hosts fail at once the phone lost its network, not the fleet.
-            // Measured 2026-09-13 on the watcher that polls the same fleet from
-            // a server: one two-hour network wobble produced 55 false "offline"
-            // alarms while every relay was up. Recording those failures would
-            // march healthy relays to red and wake the operator for nothing.
-            let failed = outcomes.filter { if case .failure = $0.result { return true }; return false }.count
-            // A cancelled sweep (app sent to the background, refresh cut short)
-            // fails its open requests on purpose: that says nothing about the
-            // network or the servers, so it judges and records nothing.
-            let cancelled = Task.isCancelled
-            if !cancelled { networkSuspect = FleetStore.fleetWideFailure(failed: failed, total: outcomes.count) }
+        // The list was replaced while this ran: its own sweep judges the new one.
+        guard generation == sweepGeneration else { return }
+        // A cancelled sweep (app sent to the background, refresh cut short)
+        // fails its open requests on purpose: that says nothing about the
+        // network or the servers, so it judges and records nothing.
+        guard !Task.isCancelled, backgroundedAt < startedAt else { takeBackNoAnswer(); return }
 
-            for outcome in outcomes {
-                switch outcome.result {
-                case .success:
-                    break   // already on its card
-                case .failure(let e):
-                    // Suppressed, and the fail counter is left alone: our own
-                    // outage must not push anyone's relay toward red.
-                    guard !networkSuspect, !cancelled else { continue }
-                    recordFailure(outcome.name, e)
-                    // One more try before the card turns red and the phone
-                    // rings. Measured 2026-09-14 on a 140-relay fleet: every
-                    // single-relay alarm that night cleared on the next poll,
-                    // i.e. none of them were real. A confirmation costs one
-                    // request; a false alarm costs the operator's sleep.
-                    if statuses[outcome.name]?.state == .offline,
-                       let server = targets.first(where: { $0.name == outcome.name }),
-                       let m = try? await FleetStore.readOnce(server, source: sources[server.name]) {
-                        recordSuccess(outcome.name, m)
-                    }
+        let recovered = await secondTry(outcomes, targets, failedBefore: failedBefore, sources: sources, window: window)
+        guard generation == sweepGeneration else { return }
+        guard !Task.isCancelled, backgroundedAt < startedAt else { takeBackNoAnswer(); return }
+
+        let byName = Dictionary(targets.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        var failures: [(Server, Error)] = []
+        var refused = 0
+        for o in outcomes {
+            guard case .failure(let e) = o.result, !recovered.contains(o.name), let s = byName[o.name] else { continue }
+            // A refused login proves the network works: it is no evidence for
+            // the phone being offline, and it is recorded whatever the rest says.
+            if Self.isLoginError(e) { recordRefusal(s, e); refused += 1 } else { failures.append((s, e)) }
+        }
+        // Judged over the whole sweep, not relay by relay: when this many
+        // hosts fail at once the phone lost its network, not the fleet.
+        // Measured 2026-09-13 on the watcher that polls the same fleet from
+        // a server: one two-hour network wobble produced 55 false "offline"
+        // alarms while every relay was up. Recording those failures would
+        // march healthy relays to red and wake the operator for nothing.
+        var suspect = Self.fleetWideFailure(failed: failures.count, total: outcomes.count - refused)
+        // A provider outage fails a big slice of the fleet too. When the
+        // internet answers from here the phone is fine and those are real.
+        if suspect, await Self.internetReachable() { suspect = false }
+        guard generation == sweepGeneration else { return }
+        networkSuspect = suspect
+        if suspect {
+            takeBackNoAnswer()
+        } else {
+            // Side by side: a relay about to turn red gets one more try and a
+            // look at the relay itself, and one after another those took minutes.
+            await withTaskGroup(of: Void.self) { group in
+                var it = failures.makeIterator()
+                func addNext() {
+                    guard let (s, e) = it.next() else { return }
+                    let src = sources[s.name]
+                    group.addTask { await self.recordFailure(s, e, source: src, confirm: true) }
                 }
+                for _ in 0..<window { addNext() }
+                for await _ in group { addNext() }
             }
         }
+        guard generation == sweepGeneration else { return }
+        saveFailMemory()
         lastSweep = Date()
+        // Not awaited: the cards are done, whatever the uptime days take. Not in
+        // the background either: iOS would cut it off half way.
+        if UIApplication.shared.applicationState != .background {
+            let list = servers
+            Task { await UptimeStore.shared.refresh(list) }
+        }
+    }
+
+    /// Servers that answered last time but not now get one more try once the
+    /// network has settled: on a flaky 5G most were a hand-over, not an outage.
+    /// Ones already failing are not asked again, nor is a sweep that failed
+    /// wholesale. Returns the names that were read.
+    private func secondTry(_ outcomes: [SweepOutcome], _ targets: [Server], failedBefore: Set<String>,
+                           sources: [String: Server], window: Int) async -> Set<String> {
+        let failed = outcomes.compactMap { o -> (String, Error)? in
+            if case .failure(let e) = o.result { return (o.name, e) }
+            return nil
+        }
+        let retry = Set(failed.filter { name, e in
+            if failedBefore.contains(name) || Self.isLoginError(e) { return false }
+            switch e as? AgentError {
+            case .badToken?, .certChanged?: return false
+            default: return true
+            }
+        }.map { $0.0 })
+        guard !retry.isEmpty, !deviceOffline,
+              !Self.fleetWideFailure(failed: failed.count, total: outcomes.count) else { return [] }
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        let again = targets.filter { retry.contains($0.name) }
+        return await withTaskGroup(of: (String, AgentMetrics?).self, returning: Set<String>.self) { group in
+            var it = again.makeIterator()
+            func addNext() {
+                guard !Task.isCancelled, let s = it.next() else { return }
+                let src = sources[s.name]
+                group.addTask { (s.name, try? await FleetStore.readOnce(s, source: src)) }
+            }
+            for _ in 0..<window { addNext() }
+            var got = Set<String>()
+            for await (name, m) in group {
+                if let m, servers.contains(where: { $0.name == name }) { recordSuccess(name, m); got.insert(name) }
+                addNext()
+            }
+            return got
+        }
+    }
+
+    /// "Check now" on one server: read at once, whatever the sweep is doing.
+    func checkNow(_ server: Server) async {
+        guard !demoMode, let s = servers.first(where: { $0.name == server.name }) else { return }
+        refusals[s.name] = nil
+        let src = agentSource(for: s)
+        do {
+            recordSuccess(s.name, try await FleetStore.readOnce(s, source: src))
+        } catch {
+            if s.usesAgent, SSHKeyStore.canLogin(s), let m = try? await SSHMetrics.shared.fetchDirect(s) {
+                recordSuccess(s.name, m)
+                switch error as? AgentError {
+                case .badToken?: markTokenStale(s.name)
+                case .certChanged?: markCertChanged(s.name)
+                default: break
+                }
+            } else if Self.isLoginError(error) {
+                recordRefusal(s, error)
+            } else if !deviceOffline {
+                await recordFailure(s, error, source: src, confirm: false)
+            }
+        }
+    }
+
+    // MARK: - Refused logins
+
+    nonisolated private static func isLoginError(_ e: Error) -> Bool {
+        switch e as? SSHError {
+        case .auth?, .noKey?: return true
+        default: return false
+        }
+    }
+
+    private func loginHash(_ s: Server) -> Int {
+        var h = Hasher()
+        h.combine(SSHKeyStore.pem); h.combine(SSHKeyStore.password(for: s.name))
+        h.combine(s.sshUser); h.combine(s.sshPort); h.combine(s.host); h.combine(s.agentPort); h.combine(s.agentToken)
+        return h.finalize()
+    }
+
+    private func isRefused(_ s: Server) -> Bool {
+        guard let r = refusals[s.name] else { return false }
+        if Date().timeIntervalSince(r.at) < Self.loginRetry, r.login == loginHash(s) { return true }
+        refusals[s.name] = nil
+        return false
+    }
+
+    private func recordRefusal(_ s: Server, _ error: Error) {
+        guard servers.contains(where: { $0.name == s.name }) else { return }
+        var st = statuses[s.name] ?? RelayStatus(name: s.name)
+        st.state = .warn
+        st.lastError = (error as? LocalizedError)?.errorDescription ?? SSHRunner.describe(error)
+        // Without a key or password nothing was sent, so there is nothing to hold back.
+        if case .auth? = error as? SSHError {
+            refusals[s.name] = Refusal(at: Date(), login: loginHash(s))
+            st.lastError! += " · tried again in 30 min, or once the login is changed"
+        }
+        statuses[s.name] = st
+    }
+
+    // MARK: - Failure memory
+
+    private struct FailMemory: Codable { var fails: Int; var state: String; var lastUpdated: Date? }
+
+    private func saveFailMemory() {
+        let m = statuses.filter { $0.value.fails > 0 }
+            .mapValues { FailMemory(fails: $0.fails, state: $0.state.rawValue, lastUpdated: $0.lastUpdated) }
+        if let raw = try? JSONEncoder().encode(m) { UserDefaults.standard.set(raw, forKey: "failMemory") }
+    }
+
+    /// Failure counts survive a relaunch: a server down for days must not come
+    /// back grey, nor ring again as if it had just gone down.
+    private func restoreFailMemory() {
+        guard let raw = UserDefaults.standard.data(forKey: "failMemory"),
+              let m = try? JSONDecoder().decode([String: FailMemory].self, from: raw) else { return }
+        var next = statuses
+        for (name, f) in m {
+            guard var st = next[name], st.state == .unknown else { continue }
+            st.fails = f.fails
+            st.state = RelayState(rawValue: f.state) ?? .unknown
+            st.lastUpdated = f.lastUpdated
+            next[name] = st
+        }
+        statuses = next
+    }
+
+    // MARK: - Is it us or them?
+
+    /// Apple's own connectivity page, asked only when much of a fleet failed at once.
+    nonisolated private static func internetReachable() async -> Bool {
+        guard let body = await quickGet("https://captive.apple.com/hotspot-detect.html", timeout: 6) else { return false }
+        return body.contains("Success")
+    }
+
+    /// Asks the relay AS a relay, on its directory port. SSH and the agent only
+    /// measure whether WE reach the box: a relay with a wedged sshd kept serving
+    /// while the app called it offline. Used to hold back a verdict, never to make one.
+    nonisolated private static func stillServes(_ host: String) async -> Bool {
+        let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return await quickGet("http://\(h)/tor/server/authority", timeout: 6)?.hasPrefix("router ") ?? false
+    }
+
+    nonisolated private static func quickGet(_ url: String, timeout: TimeInterval) async -> String? {
+        guard let u = URL(string: url) else { return nil }
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = timeout
+        c.timeoutIntervalForResource = timeout + 2
+        let session = URLSession(configuration: c)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (d, r) = try? await session.data(from: u), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return String(decoding: d.prefix(8192), as: UTF8.self)
     }
 
     /// The row whose agent reads this card's box: itself when it has an agent
@@ -585,10 +833,15 @@ final class FleetStore: ObservableObject {
         if s.usesAgent {
             return try await BoxReadings.shared.reading(s).ownOf(s.agentInstanceKey)
         }
-        if let src = source,
-           let box = try? await BoxReadings.shared.reading(src),
-           let one = box.forInstance(s.agentInstanceKey) {
-            return one
+        if let src = source {
+            do {
+                if let one = try await BoxReadings.shared.reading(src).forInstance(s.agentInstanceKey) { return one }
+            } catch {
+                // The box's agent missed one answer. On a phone that has no SSH
+                // login there, "login refused" would blame the wrong thing.
+                do { return try await SSHMetrics.shared.fetchDirect(s) }
+                catch let ssh { throw isLoginError(ssh) ? error : ssh }
+            }
         }
         return try await SSHMetrics.shared.fetchDirect(s)
     }
@@ -773,12 +1026,36 @@ final class FleetStore: ObservableObject {
             UNNotificationRequest(identifier: "recovered-\(name)", content: c, trigger: nil))
     }
 
-    private func recordFailure(_ name: String, _ error: Error) {
+    /// A server never read since launch says why at once instead of sitting on
+    /// a bare "Pending" until the whole sweep is over. Only the text: the state
+    /// is judged with the rest of the sweep.
+    private static let noAnswer = "No answer yet"
+    private func noteNoAnswer(_ name: String, _ error: Error) {
+        guard var st = statuses[name], st.state == .unknown, !Self.isLoginError(error) else { return }
+        st.lastError = Self.noAnswer + " · " + Self.message(error)
+        statuses[name] = st
+    }
+
+    /// It was the phone's network after all.
+    private func takeBackNoAnswer() {
+        var next = statuses // one write: every change of `statuses` updates the widget
+        for (name, st) in statuses where st.state == .unknown && st.lastError?.hasPrefix(Self.noAnswer) == true {
+            next[name]?.lastError = nil
+        }
+        statuses = next
+    }
+
+    /// Our own errors carry English text; anything else is described rather
+    /// than localized, so the card never shows a translated system string.
+    nonisolated private static func message(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? SSHRunner.describe(error)
+    }
+
+    private func recordFailure(_ server: Server, _ error: Error, source: Server? = nil, confirm: Bool) async {
+        let name = server.name
         guard servers.contains(where: { $0.name == name }) else { return }
         var st = statuses[name] ?? RelayStatus(name: name)
-        // Our own errors carry English text; anything else is described rather
-        // than localized, so the card never shows a translated system string.
-        st.lastError = (error as? LocalizedError)?.errorDescription ?? SSHRunner.describe(error)
+        let text = Self.message(error)
 
         // A 403 is not an outage. The agent answered — so the host is up, the
         // network path is fine, and only the stored token is out of date.
@@ -789,24 +1066,47 @@ final class FleetStore: ObservableObject {
         if let e = error as? AgentError, case .badToken = e {
             st.state = .warn
             st.fails = 0
+            st.lastError = text
             statuses[name] = st
             return
         }
 
-        st.fails += 1
+        let fails = st.fails + 1
+        var serving = false
+        if confirm, fails >= offlineAfter {
+            // One more try before the card turns red and the phone rings.
+            // Measured 2026-09-14 on a 140-relay fleet: every single-relay
+            // alarm that night cleared on the next poll, i.e. none were real.
+            // A confirmation costs one request; a false alarm costs sleep.
+            if st.state != .offline, let m = try? await FleetStore.readOnce(server, source: source) {
+                if servers.contains(where: { $0.name == name }) { recordSuccess(name, m) }
+                return
+            }
+            // Port 80 is the host's FIRST relay: it would answer for a dead second one.
+            if server.instanceUnit == nil, relayHosts.contains(name) { serving = await Self.stillServes(server.host) }
+            guard servers.contains(where: { $0.name == name }) else { return }
+            st = statuses[name] ?? st
+        }
+        st.fails = fails
+        st.lastError = text
         // lastUpdated deliberately untouched: it is the last time the relay was
         // actually reached, and the card shows it as "x ago". Stamping it here
         // made a host that had been unreachable for hours read "2s ago" — the
         // failure resetting the very clock that measures how stale the reading is.
-        // Red after offlineAfter misses, yellow one miss earlier. A SINGLE missed
-        // poll keeps the last good reading and stays green: measured 2026-09-03,
-        // ~1% of a 143-host sweep fails transiently while those same hosts answer
-        // in ~105ms when probed on their own. Matches the desktop app's threshold.
-        let staleAfter = max(1, offlineAfter - 1)
-        if st.fails >= offlineAfter {
-            if st.state != .offline { notifyOffline(name, st.lastError) }
-            st.state = .offline
-        } else if st.fails >= staleAfter {
+        // Red after offlineAfter misses, yellow one miss earlier but never for a
+        // SINGLE missed poll: measured 2026-09-03, ~1% of a 143-host sweep fails
+        // transiently while those same hosts answer fine when asked on their own.
+        if fails >= offlineAfter {
+            if serving {
+                st.state = .stale
+                st.lastError = text + " · the relay itself still answers"
+            } else {
+                if st.state != .offline { notifyOffline(name, text) }
+                st.state = .offline
+            }
+        } else if fails >= max(2, offlineAfter - 1) || st.state == .unknown {
+            // Never read since launch: there is no good reading to keep, and
+            // "Pending" would say it was not tried yet.
             st.state = .stale
         }
         // Below the threshold the state is left alone rather than set to

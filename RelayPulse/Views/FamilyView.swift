@@ -42,13 +42,25 @@ struct FamilyView: View {
             }
             if let plan = model.plan {
                 Section {
-                    LabeledRow("Family size", value: "\(plan.familySize)")
+                    LabeledRow("Family size", value: "\(plan.familySize) of about \(Family.Plan.maxSize)")
                     LabeledRow("Up to date", value: "\(plan.rows.filter { $0.ok && $0.familyUpToDate }.count)")
                     LabeledRow("Need an update", value: "\(plan.behindCount)")
                     LabeledRow("Could not be read", value: "\(plan.failedCount)")
+                    if plan.tooLarge {
+                        Text("Too large: above about \(Family.Plan.maxSize) members a relay can pass the network's 21,000-byte limit, and its new descriptor is then refused. Take \(plan.familySize - Family.Plan.maxSize) or more relays out first.")
+                            .font(.footnote).foregroundStyle(Theme.err(scheme))
+                    } else if plan.nearLimit {
+                        Text("Close to the limit: room for about \(Family.Plan.maxSize - plan.familySize) more.")
+                            .font(.footnote).foregroundStyle(Theme.warn(scheme))
+                    }
+                    ForEach(plan.duplicates, id: \.self) { names in
+                        Text("\(names.joined(separator: " and ")) report the same fingerprint: one of them reads the wrong relay's config, so its own relay would be left out.")
+                            .font(.footnote).foregroundStyle(Theme.err(scheme))
+                    }
                     Button(copied ? "Copied" : "Copy MyFamily") { UIPasteboard.general.string = plan.familyLine; copied = true }
+                        .disabled(plan.tooLarge || !plan.duplicates.isEmpty)
                     Button(model.applying ? "Applying…" : "Apply to \(plan.behindCount)") { confirm = true }
-                        .disabled(plan.behindCount == 0 || plan.failedCount > 0 || model.applying)
+                        .disabled(!plan.canApply || model.applying)
                 } footer: {
                     if plan.failedCount > 0 {
                         Text("Apply is all-or-nothing: fix the relays that could not be read first, or the family would be written without them.")

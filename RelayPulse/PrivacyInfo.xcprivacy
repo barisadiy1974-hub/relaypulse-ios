@@ -4,8 +4,10 @@
 <dict>
 	<!-- RelayPulse does not track, and does not collect anything off the device.
 	     Relay addresses, SSH keys and the payout address the operator types in
-	     stay in this app's container and Keychain; nothing is sent anywhere
-	     except to the relay servers the operator adds. -->
+	     stay in this app's container and Keychain. The app talks to the relay
+	     servers the operator adds; only when they turn on "Official uptime" it
+	     also asks Anyone's public gateway about their relays, by public
+	     fingerprint and public wallet address, and keeps the answer here. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>

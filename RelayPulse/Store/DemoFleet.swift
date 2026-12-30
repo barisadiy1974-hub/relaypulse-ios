@@ -31,11 +31,49 @@ enum DemoFleet {
     ]
 
     static var servers: [Server] {
-        blueprint.map {
-            Server(name: $0.name, host: $0.host, agentPort: 19191,
+        blueprint.enumerated().map { i, b in
+            Server(name: b.name, host: b.host, agentPort: 19191,
                    agentScheme: "https", agentToken: "demo",
-                   sshUser: "root", sshPort: 22)
+                   sshUser: "root", sshPort: 22,
+                   fingerprint: showsRelays ? fingerprint(i) : "")
         }
+    }
+
+    /// The sample fleet is plain servers, so nothing about relays shows on it.
+    /// The UI test turns this on to look at the uptime chips; the "Demo data"
+    /// banner stays either way.
+    static var showsRelays: Bool { UserDefaults.standard.bool(forKey: "demoRelays") }
+
+    private static func fingerprint(_ i: Int) -> String { String(repeating: String(format: "%02X", 160 + i), count: 20) }
+
+    static var uptime: UptimeState {
+        guard showsRelays else { return UptimeState() }
+        let hour = (Date().timeIntervalSince1970 / 3600).rounded(.down) * 3600
+        // 01:00 to 23:00 UTC, so the sample never lands on the midnight round.
+        let ts = Int(hour / 3600) % 24 == 0 ? hour - 3600 : hour
+        let days = [89, 61, 43, 13, 2, 27, 5, 48, nil, 1]
+        func round(_ ts: Double, _ d: [Int?]) -> UptimeRound {
+            var s: [String: Int] = [:]
+            for (i, x) in d.enumerated() { if let x { s[fingerprint(i)] = x } }
+            return UptimeRound(slot: Int(ts / 3600), ts: ts, period: 3600, streaks: s)
+        }
+        var before = days
+        before[9] = 34 // mail-01 started over
+        var st = UptimeState()
+        st.take(round(ts - 7200, before))
+        st.take(round(ts, days))
+        return st
+    }
+
+    /// Sample bills, dated from today so the page always has something coming up.
+    static var payments: [ServerPayment] {
+        func due(_ d: Int) -> String { PaymentRules.day(Date().addingTimeInterval(Double(d) * 86_400)) }
+        return [
+            ServerPayment(id: "demo1", name: "web-01", hosts: ["203.0.113.10", "203.0.113.11"], price: 24, provider: "Northhost", due: due(2)),
+            ServerPayment(id: "demo2", name: "api-01", hosts: ["203.0.113.24"], price: 12.5, provider: "Northhost", due: due(6)),
+            ServerPayment(id: "demo3", name: "db-01", hosts: ["198.51.100.7", "198.51.100.8"], price: 48, provider: "Fjordcloud", due: due(19)),
+            ServerPayment(id: "demo4", name: "worker-01", hosts: ["192.0.2.15"], price: 9, currency: "eur", provider: "Fjordcloud", due: due(26)),
+        ]
     }
 
     /// Değerler dakikaya göre yavaşça salınır — ekran donmuş görünmesin.

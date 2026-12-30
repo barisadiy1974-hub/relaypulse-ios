@@ -5,6 +5,8 @@ struct RelayCardView: View {
     @Environment(\.colorScheme) private var scheme
     let server: Server
     let status: RelayStatus
+    /// Official uptime days in the network's latest round; nil = nothing to say.
+    var uptime: UptimeLine? = nil
 
     private var sc: Color { status.state.color(scheme) }
 
@@ -59,6 +61,21 @@ struct RelayCardView: View {
                         metric("cpu", status.cpuPct.map { "\(Int($0))%" } ?? "—", Theme.text(scheme))
                         metric("ram", status.memPct.map { "\(Int($0))%" } ?? "—", Theme.text(scheme))
                     }
+                    // A warning says why (a refused login, a stale token) right here.
+                    if status.state == .warn || status.state == .unknown, let err = status.lastError {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(status.state == .warn ? Theme.warn(scheme) : Theme.muted(scheme))
+                            .lineLimit(2)
+                    }
+                }
+                if let uptime {
+                    HStack(spacing: 5) {
+                        Image(systemName: uptime.leftDays == nil ? "calendar" : "arrow.up.circle.fill")
+                        Text(uptime.text)
+                    }
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(uptime.leftDays != nil ? Theme.ok(scheme) : uptime.days == nil ? Theme.warn(scheme) : Theme.muted(scheme))
                 }
             }
         }

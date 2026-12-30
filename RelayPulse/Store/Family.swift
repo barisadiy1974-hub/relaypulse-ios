@@ -86,6 +86,20 @@ enum Family {
         var extra: [String]
         var familyLine: String
         var rows: [Row]
+        /// A relay publishes its family inside its descriptor, and the network
+        /// refuses descriptors over 21,000 bytes; each member takes 42. Same
+        /// numbers as desktop src/family-guard.js.
+        static let maxSize = 430
+        static let nearSize = 415
+        var tooLarge: Bool { familySize > Self.maxSize }
+        var nearLimit: Bool { familySize > Self.nearSize && !tooLarge }
+        /// Two relays reporting one fingerprint: one of them reads the other's
+        /// config, so its own relay would be left out of everybody's family.
+        var duplicates: [[String]] {
+            Dictionary(grouping: rows.filter(\.ok), by: \.fingerprint).values
+                .filter { $0.count > 1 }.map { $0.map(\.name) }.sorted { $0[0] < $1[0] }
+        }
+        var canApply: Bool { behindCount > 0 && failedCount == 0 && !tooLarge && duplicates.isEmpty }
         var failedCount: Int { rows.filter { !$0.ok }.count }
         var behindCount: Int { rows.filter { $0.ok && !$0.familyUpToDate }.count }
     }
@@ -199,7 +213,7 @@ final class FamilyModel: ObservableObject {
     }
 
     func apply(_ servers: [Server]) {
-        guard let plan, !applying else { return }
+        guard let plan, !applying, plan.canApply else { return }
         applying = true; phase = [:]; results = [:]; message = nil
         Task {
             let byName = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })

@@ -9,36 +9,58 @@ struct DashboardView: View {
     @State private var showAdd = false
     @State private var showUnlock = false
 
-    enum RelayFilter: String, CaseIterable {
-        case all = "All", issues = "Issues", online = "Online"
+    @ObservedObject private var uptime = UptimeStore.shared
+    @State private var pick: UptimePick?
+
+    enum RelayFilter { case all, online, attention, pending }
+    /// The uptime chip in use: relays with this many points, or about to step up.
+    enum UptimePick: Equatable { case points(Int), levelingUp }
+
+    private func inFilter(_ s: RelayState, _ f: RelayFilter) -> Bool {
+        switch f {
+        case .all: return true
+        case .online: return s == .online
+        case .attention: return s == .warn || s == .stale || s == .offline
+        // Its own chip: counted as "needs attention" it said hundreds while
+        // the first sweep was still running and two were really down.
+        case .pending: return s == .unknown
+        }
     }
 
-    private var visible: [Server] {
+    private func matches(_ line: UptimeLine?, _ p: UptimePick) -> Bool {
+        guard let line else { return false }
+        switch p {
+        case .points(let n): return line.points == n
+        case .levelingUp: return line.leftDays != nil
+        }
+    }
+
+    /// Trouble first, then name order. The fleet is already sorted by name with
+    /// numbers counted as numbers, so this only pulls the troubled ones forward.
+    private func visible(_ pool: [Server], _ lines: [String: UptimeLine], _ pick: UptimePick?) -> [Server] {
         // Only the monitored slice: showing a card whose numbers are never
         // refreshed would read as a broken relay rather than a paywalled one.
         // "10-25" keeps relays 10 to 25 (RelayQuery); plain text as before.
         let search = RelayQuery(query)
-        return fleet.monitoredServers.filter { s in
-            let st = fleet.status(for: s)
-            let q = search.matches(name: s.name, host: s.host)
-            let f: Bool = {
-                switch filter {
-                case .all: return true
-                case .online: return st.state == .online
-                case .issues: return st.state == .warn || st.state == .stale || st.state == .offline
-                }
-            }()
-            return q && f
+        var groups: [[Server]] = [[], [], []]
+        for s in pool {
+            let state = fleet.status(for: s).state
+            guard inFilter(state, filter),
+                  search.matches(name: s.name, host: s.note.isEmpty ? s.host : s.host + " " + s.note),
+                  pick.map({ matches(lines[s.name], $0) }) ?? true else { continue }
+            groups[state == .offline ? 0 : state == .warn || state == .stale ? 1 : 2].append(s)
         }
-        // Name order, numbers counted as numbers: Barisfreak2 before Barisfreak10
-        // (the desktop's settings list and the Android app sort the same way).
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return Array(groups.joined())
     }
 
     var body: some View {
-        NavStack {
+        let pool = fleet.monitoredServers
+        let lines = Dictionary(pool.compactMap { s in UptimeLine(s, uptime).map { (s.name, $0) } }, uniquingKeysWith: { a, _ in a })
+        // A picked group that emptied (its relays moved up) shows everything again.
+        let picked = pick.flatMap { p in lines.values.contains { matches($0, p) } ? p : nil }
+        return NavStack {
             ScrollView {
-                LazyVStack(spacing: 8) {
+                LazyVStack(spacing: 8, pinnedViews: [.sectionHeaders]) {
                     DemoBanner(showsTurnOff: true)
 
                     // Say plainly which relays are being watched and which are
@@ -77,13 +99,15 @@ struct DashboardView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
 
-                    FleetSummaryCard(agg: fleet.aggregate, totalRx: fleet.totalRxMbps, totalTx: fleet.totalTxMbps)
+                    FleetSummaryCard(agg: fleet.aggregate, totalRx: fleet.totalRxMbps, totalTx: fleet.totalTxMbps,
+                                     uptimeDays: average(lines))
 
-                    Picker("Filter", selection: $filter) {
-                        ForEach(RelayFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    // Offered once, where the relays are; it stays off until tapped.
+                    if fleet.hasRelays && !uptime.enabled && !hideUptimeOffer { uptimeOffer }
+                    if uptime.isOn {
+                        let resets = resetList(pool)
+                        if !resets.isEmpty { StreakResetBanner(resets: resets) }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.vertical, 2)
 
                     // Bosken CTA: reviewer / yeni kullanici hemen bir demo goruyor.
                     // Ret gerekcesi 2.1: "bos ekran gorduk, app'i test edemedik".
@@ -112,15 +136,19 @@ struct DashboardView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 30)
                     }
-                    ForEach(visible) { server in
+                    Section {
+                    ForEach(visible(pool, lines, picked)) { server in
                         // Destination inline rather than value-based navigation:
                         // NavigationLink(value:) + navigationDestination are iOS 16+.
                         NavigationLink {
                             RelayDetailView(server: server)
                         } label: {
-                            RelayCardView(server: server, status: fleet.status(for: server))
+                            RelayCardView(server: server, status: fleet.status(for: server), uptime: lines[server.name])
                         }
                         .buttonStyle(.plain)
+                    }
+                    } header: {
+                        if !pool.isEmpty { chips(pool, lines, picked) }
                     }
 
                     if let t = fleet.lastSweep {
@@ -155,8 +183,86 @@ struct DashboardView: View {
             .task {
                 fleet.startPolling()
                 if fleet.lastSweep == nil { await fleet.sweep() }
+                await uptime.refresh(fleet.servers)
             }
         }
+    }
+
+    @AppStorage("hideUptimeOffer") private var hideUptimeOffer = false
+
+    private var uptimeOffer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("See each relay's official uptime days?").font(.footnote.weight(.semibold))
+            Text("Reads them once an hour from Anyone's public gateway. To ask, the app sends your relays' fingerprints and their public wallet address there. You can turn it off in Settings.")
+                .font(.caption).foregroundStyle(Theme.muted(scheme))
+            HStack {
+                Button("Turn on") {
+                    uptime.setEnabled(true)
+                    Task { await uptime.refresh(fleet.servers, force: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Not now") { hideUptimeOffer = true }.buttonStyle(.bordered)
+            }
+            .font(.footnote.weight(.semibold))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent(scheme).opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func average(_ lines: [String: UptimeLine]) -> Double? {
+        let d = lines.values.compactMap(\.days)
+        return d.isEmpty ? nil : Double(d.reduce(0, +)) / Double(d.count)
+    }
+
+    private func resetList(_ pool: [Server]) -> [(name: String, reset: StreakReset)] {
+        let recent = uptime.state.recentResets()
+        guard !recent.isEmpty else { return [] }
+        let names = Dictionary(pool.map { ($0.fingerprint.uppercased(), $0.name) }, uniquingKeysWith: { a, _ in a })
+        return recent.compactMap { r in names[r.fp].map { ($0, r) } }
+    }
+
+    /// Stay on top while the list scrolls, so a filter is one tap away from the
+    /// bottom of a long fleet.
+    private func chips(_ pool: [Server], _ lines: [String: UptimeLine], _ picked: UptimePick?) -> some View {
+        let states = pool.map { fleet.status(for: $0).state }
+        func count(_ f: RelayFilter) -> Int { states.filter { inFilter($0, f) }.count }
+        let attention = count(.attention), pending = count(.pending)
+        let points = Dictionary(grouping: lines.values, by: \.points).mapValues(\.count).sorted { $0.key < $1.key }
+        let soon = lines.values.filter { $0.leftDays != nil }.count
+        return VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    FilterPill(text: "All \(pool.count)", on: filter == .all) { filter = .all }
+                    FilterPill(text: "Online \(count(.online))", on: filter == .online, tint: Theme.ok(scheme)) { filter = .online }
+                    FilterPill(text: "Needs attention \(attention)", on: filter == .attention, tint: Theme.warn(scheme)) { filter = .attention }
+                    if pending > 0 || filter == .pending {
+                        FilterPill(text: "Pending \(pending)", on: filter == .pending) { filter = .pending }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            if !points.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Text("Uptime").font(.caption).foregroundStyle(Theme.muted(scheme))
+                        ForEach(points, id: \.key) { p, n in
+                            let on = picked == .points(p)
+                            FilterPill(text: "\(p) pt\(p == 1 ? "" : "s"): \(n)", on: on) { pick = on ? nil : .points(p) }
+                        }
+                        if soon > 0 {
+                            let on = picked == .levelingUp
+                            FilterPill(text: "Leveling up: \(soon)", on: on, tint: Theme.ok(scheme)) { pick = on ? nil : .levelingUp }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.bg(scheme))
     }
 }
 
@@ -166,6 +272,8 @@ struct FleetSummaryCard: View {
     let agg: (total: Int, online: Int, stale: Int, offline: Int, warn: Int)
     let totalRx: Double
     let totalTx: Double
+    /// Average official uptime of the relays scored in the last round.
+    var uptimeDays: Double? = nil
 
     var body: some View {
         PanelCard {
@@ -188,6 +296,14 @@ struct FleetSummaryCard: View {
                         .foregroundStyle(Theme.tx(scheme))
                 }
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                if let uptimeDays {
+                    HStack {
+                        Text("Average official uptime").foregroundStyle(Theme.muted(scheme))
+                        Spacer()
+                        Text(String(format: "%.1f days", uptimeDays)).foregroundStyle(Theme.text(scheme))
+                    }
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                }
             }
         }
     }

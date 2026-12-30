@@ -17,6 +17,7 @@ struct MainTabView: View {
                         badge: fleet.servers.count) { DashboardView() }
                     // Desktop's VPS Info: one row per machine, RAM and monthly traffic.
                     row("VPS Info", "externaldrive.connected.to.line.below") { VpsInfoView() }
+                    row("Payments", "creditcard") { PaymentsView() }
                 }
 
                 Section {

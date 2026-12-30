@@ -4,6 +4,9 @@ import UserNotifications
 
 struct SettingsView: View {
     @EnvironmentObject var fleet: FleetStore
+    @ObservedObject private var uptime = UptimeStore.shared
+    /// The same file picker serves both imports: the whole list, or only tokens.
+    @State private var tokensOnly = false
     @Environment(\.colorScheme) private var scheme
     @State private var showPicker = false
     @State private var showPaste = false
@@ -88,8 +91,13 @@ struct SettingsView: View {
             // the list from the desktop export is the common job here.
             if !fleet.demoMode {
                 Section {
-                    Button { showPicker = true } label: {
+                    Button { tokensOnly = false; showPicker = true } label: {
                         Label("Import fleet file", systemImage: "square.and.arrow.down")
+                    }
+                    if !fleet.servers.isEmpty {
+                        Button { tokensOnly = true; showPicker = true } label: {
+                            Label("Update agent tokens only", systemImage: "key.horizontal")
+                        }
                     }
                     Button { showPaste = true } label: {
                         Label("Paste fleet JSON", systemImage: "doc.on.clipboard")
@@ -102,7 +110,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Import")
                 } footer: {
-                    Text("A fleet file (desktop RelayPulse › Settings › Monitoring › Export for phone) replaces the whole server list. Delete the file afterwards: it can hold agent tokens.")
+                    Text("A fleet file (desktop RelayPulse › Settings › Monitoring › Export for phone) replaces the whole server list and brings server prices along. \"Update agent tokens only\" takes just the tokens and keeps everything else. Delete the file afterwards: it can hold agent tokens.")
                 }
             }
 
@@ -126,7 +134,7 @@ struct SettingsView: View {
                     Button { showAdd = true } label: {
                         Label("Add server", systemImage: "plus")
                     }
-                    Button { showPicker = true } label: {
+                    Button { tokensOnly = false; showPicker = true } label: {
                         Label("Import JSON", systemImage: "square.and.arrow.down")
                     }
                 }
@@ -182,6 +190,21 @@ struct SettingsView: View {
                 Stepper("Offline after \(fleet.offlineAfter) failures", value: Binding(
                     get: { fleet.offlineAfter },
                     set: { fleet.offlineAfter = $0; fleet.persistSettings() }), in: 1...5)
+            }
+
+            if fleet.hasRelays {
+                Section {
+                    LabeledRow("Uptime days", value: uptime.enabled ? "On" : "Off")
+                    Button(uptime.enabled ? "Turn off" : "Turn on") {
+                        uptime.setEnabled(!uptime.enabled)
+                        if uptime.enabled { Task { await uptime.refresh(fleet.servers, force: true) } }
+                    }
+                    if let e = uptime.error { Text(e).font(.footnote).foregroundStyle(Theme.warn(scheme)) }
+                } header: {
+                    Text("Official uptime (Anyone relays)")
+                } footer: {
+                    Text("Reads once an hour how many days in a row Anyone's network has counted each relay as up. To ask, the app sends your relays' fingerprints and the public wallet address they are listed under to Anyone's public gateway (hb.anyone.tech). Nothing is sent while this is off.")
+                }
             }
 
             Section {
@@ -308,8 +331,15 @@ struct SettingsView: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    try fleet.importConfig(from: try Data(contentsOf: url)); error = nil
-                    info = "Imported \(fleet.servers.count) servers."
+                    let data = try Data(contentsOf: url)
+                    if tokensOnly {
+                        let n = try fleet.updateTokens(from: data)
+                        info = n == 0 ? "Every agent token was already up to date." : "Updated \(n) server\(n == 1 ? "" : "s")."
+                    } else {
+                        try fleet.importConfig(from: data)
+                        info = "Imported \(fleet.servers.count) servers."
+                    }
+                    error = nil
                 } catch { self.error = SSHRunner.describe(error); info = nil }
             } else if case .failure(let e) = result {
                 error = SSHRunner.describe(e)

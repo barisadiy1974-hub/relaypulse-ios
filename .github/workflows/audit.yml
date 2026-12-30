@@ -31,3 +31,10 @@ jobs:
             RelayPulse/Models/RelayQuery.swift RelayPulse/Models/Server.swift \
             RelayPulse/Models/AgentMetrics.swift scripts/fleet-selfcheck.swift
           /tmp/rp-fleet
+      - name: Uptime days, payments, sweep order
+        run: |
+          swiftc -Onone -o /tmp/rp-uptime \
+            RelayPulse/Models/UptimeDays.swift RelayPulse/Models/Payments.swift \
+            RelayPulse/Models/SweepOrder.swift RelayPulse/Models/Server.swift \
+            scripts/uptime-selfcheck.swift
+          /tmp/rp-uptime

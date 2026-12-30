@@ -143,7 +143,7 @@ struct ServerEditView: View {
     }
 
     private func save() {
-        let s = Server(
+        var s = Server(
             name: name.trimmingCharacters(in: .whitespaces),
             host: host.trimmingCharacters(in: .whitespaces),
             agentPort: Int(port) ?? 0,
@@ -152,6 +152,11 @@ struct ServerEditView: View {
             sshUser: sshUser.trimmingCharacters(in: .whitespaces).isEmpty ? "root" : sshUser.trimmingCharacters(in: .whitespaces),
             sshPort: Int(sshPort) ?? 22
         )
+        // What this form does not show stays as it was. It used to be dropped,
+        // and an edited relay 2..16 of a box then showed the first relay's numbers.
+        if case .edit(let old) = mode {
+            s.instance = old.instance; s.fingerprint = old.fingerprint; s.note = old.note
+        }
         switch mode {
         case .add:
             guard fleet.addServer(s) else {

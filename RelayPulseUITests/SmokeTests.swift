@@ -21,10 +21,10 @@ final class SmokeTests: XCTestCase {
         add(a)
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         // No "-appearance" argument: it would outrank the Settings picker the test taps.
-        app.launchArguments += ["-demoMode", "YES"]
+        app.launchArguments += ["-demoMode", "YES"] + extra
         app.launch()
         let demo = app.buttons["Try Demo Fleet"]
         if demo.waitForExistence(timeout: 4) { demo.tap() }
@@ -81,5 +81,41 @@ final class SmokeTests: XCTestCase {
         open(app, "Servers")
         _ = app.staticTexts["web-01"].waitForExistence(timeout: 10)
         shot("06-servers-dark")
+    }
+
+    /// 1.0.18: uptime chips and the reset banner, Payments, Check now.
+    func testUptimeAndPayments() {
+        let app = launch(["-demoRelays", "YES"])
+        open(app, "Servers")
+        XCTAssertTrue(app.staticTexts["web-01"].waitForExistence(timeout: 10), "demo relays listed")
+        shot("07-uptime-chips")
+        let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS 'started over'")).firstMatch
+        XCTAssertTrue(banner.exists, "reset banner shows")
+        if banner.exists { banner.tap(); shot("08-reset-open"); banner.tap() }
+        let five = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '5 pts'")).firstMatch
+        XCTAssertTrue(five.waitForExistence(timeout: 5), "5 pts chip shows")
+        if five.exists {
+            five.tap()
+            XCTAssertTrue(app.staticTexts["web-01"].waitForExistence(timeout: 5), "web-01 has 5 points")
+            XCTAssertFalse(app.staticTexts["mail-01"].exists, "mail-01 started over, so it is filtered out")
+            shot("09-five-points")
+            app.staticTexts["web-01"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Check now"].waitForExistence(timeout: 5), "Check now on the server page")
+            shot("10-detail")
+            app.swipeUp()
+            shot("11-detail-down")
+            back(app)
+        }
+        back(app)
+        if !app.staticTexts["Payments"].firstMatch.waitForExistence(timeout: 5) { app.swipeUp() }
+        open(app, "Payments")
+        XCTAssertTrue(app.staticTexts["Per month"].waitForExistence(timeout: 5), "payments page opens")
+        shot("12-payments")
+        back(app)
+        if !app.staticTexts["Settings"].firstMatch.waitForExistence(timeout: 5) { app.swipeUp() }
+        open(app, "Settings")
+        shot("13-settings")
+        app.swipeUp()
+        shot("14-settings-down")
     }
 }

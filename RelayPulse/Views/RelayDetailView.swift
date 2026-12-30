@@ -3,8 +3,10 @@ import SwiftUI
 struct RelayDetailView: View {
     @EnvironmentObject var fleet: FleetStore
     @EnvironmentObject var ai: AppSettings
+    @ObservedObject private var uptime = UptimeStore.shared
     @Environment(\.colorScheme) private var scheme
     let server: Server
+    @State private var checking = false
     @State private var showEdit = false
     @State private var diagnosing = false
     @State private var suggestion: AIFixer.Suggestion?
@@ -33,6 +35,17 @@ struct RelayDetailView: View {
                         if let e = status.lastError {
                             Text(e).font(.caption).foregroundStyle(Theme.err(scheme))
                         }
+                        Button {
+                            Task { checking = true; await fleet.checkNow(server); checking = false }
+                        } label: {
+                            HStack {
+                                Label(checking ? "Checking…" : "Check now", systemImage: "arrow.clockwise")
+                                if checking { Spacer(); ProgressView() }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(checking || fleet.demoMode)
                         if needsHelp {
                             Button {
                                 Task { await diagnose() }
@@ -76,6 +89,14 @@ struct RelayDetailView: View {
                     ("Load avg", status.load.map { l in l.count == 3 ? String(format: "%.2f  %.2f  %.2f", l[0], l[1], l[2]) : "—" } ?? "—"),
                     ("Uptime", status.uptime ?? "—"),
                 ])
+
+                if let u = UptimeLine(server, uptime) {
+                    infoCard("Official uptime", [
+                        ("Days in a row", u.days.map { "\($0)" } ?? "not scored in the last round"),
+                        ("Uptime points", "\(u.points)"),
+                        ("Next step", u.days.map { d in UptimeDays.next(d).map { "\($0.points) points in \($0.at - d) d" } ?? "highest reached" } ?? "—"),
+                    ])
+                }
 
                 infoCard("Server", [
                     ("Host", "\(server.host):\(server.agentPort)"),

@@ -76,7 +76,7 @@ struct HelpView: View {
                 helpRow("Servers", "Tap a server to edit it, swipe left to delete it. Import JSON loads a list exported from RelayPulse on the Mac (Settings › Monitoring › Export for iPhone), agent tokens included.")
                 helpRow("Try demo fleet", "Sample servers to look around with. Nothing is contacted. Turn it off to get back to your own list.")
                 helpRow("Poll interval", "How often each server is read. Shorter is fresher; longer is lighter on your servers and on the battery.")
-                helpRow("Offline after … failures", "How many failed readings in a row turn a server red. One fewer shows yellow. A single miss stays green — short network hiccups are common and are not outages.")
+                helpRow("Offline after … failures", "How many failed readings in a row turn a server red. Two or more, but fewer than that, show yellow. A single miss stays green — short network hiccups are common and are not outages.")
                 helpRow("Notifications", "Allow them and send a test. Alerts arrive while the app is open and during the background refreshes iOS allows. The push token is only for people who run their own always-on watcher.")
                 helpRow("Agent security", "The app remembers each agent's certificate and refuses a different one. Reset only after reinstalling an agent.")
                 helpRow("License", "Shows whether you are on the free tier, the preview or the purchase. Restore Purchases brings back a purchase made on this Apple Account, on iPhone or Mac.")
@@ -123,6 +123,15 @@ struct HelpView: View {
                     .foregroundStyle(Theme.muted(scheme))
             } header: {
                 Text("Metrics agent")
+            }
+
+            Section {
+                helpRow("Payments", "What each server costs and when it is due. Prices come along with a fleet file from the desktop app, or type them here: tap a server. Paid moves the date one month on; it does not pay anything. Kept on this phone only.")
+                helpRow("VPS Info", "One row per server: memory, traffic this month and where it will end up.")
+                helpRow("Check now", "On a server's page: reads that one server at once.")
+                helpRow("Official uptime", "Anyone relays only, off until you turn it on in Settings. Days in a row the network counted a relay as up: 1 point from the start, 2 after 3 days, 3 after 14, 5 after 45. The chips above the list show only the relays with that many points.")
+            } header: {
+                Text("Costs and uptime")
             }
 
             Section {
