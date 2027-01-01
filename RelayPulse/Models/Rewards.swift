@@ -204,6 +204,26 @@ struct RewardWhy {
     }
 }
 
+/// What a relay earns in an hour, as groups to filter by (same as Android EarnBand.kt).
+enum EarnBand: Int, CaseIterable {
+    case under01, to03, to05, over05
+
+    /// Judged on the three decimals the card shows, so "0.100" is never under 0.1.
+    init(perHour x: Double) {
+        let milli = (x * 1000).rounded()
+        self = milli < 100 ? .under01 : milli < 300 ? .to03 : milli < 500 ? .to05 : .over05
+    }
+
+    var label: String {
+        switch self {
+        case .under01: return "< 0.1"
+        case .to03: return "0.1–0.3"
+        case .to05: return "0.3–0.5"
+        case .over05: return "0.5+"
+        }
+    }
+}
+
 enum RewardText {
     private static let us = Locale(identifier: "en_US")
     static func num(_ x: Double, _ digits: Int) -> String {

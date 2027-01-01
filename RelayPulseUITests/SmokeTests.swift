@@ -60,7 +60,8 @@ final class SmokeTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["web-02"].waitForExistence(timeout: 5), "web-02 matches 2-2")
             XCTAssertFalse(app.staticTexts["web-01"].exists, "web-01 is filtered out by 2-2")
             shot("03-range-search")
-            if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
+            // iOS 26 closes the search with an X ("close") instead of "Cancel".
+            for t in ["Cancel", "Close", "close"] where app.buttons[t].firstMatch.exists { app.buttons[t].firstMatch.tap(); break }
         } else {
             XCTFail("search field not found")
         }
@@ -105,6 +106,16 @@ final class SmokeTests: XCTestCase {
             app.swipeUp()
             shot("11-detail-down")
             back(app)
+            if five.exists { five.tap() }
+        }
+        let earns = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '0.1–0.3'")).firstMatch
+        XCTAssertTrue(earns.waitForExistence(timeout: 5), "earnings chip shows")
+        if earns.exists {
+            earns.tap()
+            XCTAssertFalse(app.staticTexts["web-01"].waitForExistence(timeout: 2), "web-01 earns less, so it is filtered out")
+            shot("19-earnings-chip")
+            earns.tap()
+            XCTAssertTrue(app.staticTexts["web-01"].waitForExistence(timeout: 5), "tapping again shows all")
         }
         back(app)
         if !app.staticTexts["Payments"].firstMatch.waitForExistence(timeout: 5) { app.swipeUp() }

@@ -69,6 +69,8 @@ enum RewardsSelfCheck {
         let log: [String: Any] = ["data": "0x" + amount + hex(1) + amount + hex(0), "timeStamp": "0x10", "blockNumber": "0xff", "logIndex": "0x"]
         check(EthWords.claim(log) == Claim(ts: 16, block: 255, logIndex: 0, total: 100, redeemed: true, relay: 100, staking: 0), "a claim record")
         check(RewardText.anyone(1234.5) == "1,234" || RewardText.anyone(1234.5) == "1,235", "number format")
+        check([0, 0.0994, 0.0996, 0.1, 0.2994, 0.3, 0.4994, 0.5, 3].map { EarnBand(perHour: $0) }
+            == [.under01, .under01, .to03, .to03, .to03, .to05, .to05, .over05, .over05], "earnings groups")
         if failures > 0 { print("\(failures) FAILED"); exit(1) }
         print("all ok")
     }

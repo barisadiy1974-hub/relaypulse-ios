@@ -210,7 +210,11 @@ final class FleetStore: ObservableObject {
     // MARK: - Config import
 
     func apply(_ export: FleetExport, persist: Bool = true) {
+        let before = Dictionary(servers.map { ($0.name, $0.host) }, uniquingKeysWith: { a, _ in a })
         servers = export.servers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // A relay that moved to another server starts clean: the old machine's
+        // state and byte counters say nothing about the new one.
+        for s in servers { if let h = before[s.name], h != s.host { forgetReading(s.name) } }
         if let p = export.pollSec { pollSec = max(30, p) }
         if let o = export.offlineAfter { offlineAfter = max(1, o) }
         // iPhone kendi agent baglantilarini kullanir; Mac'in acik olmasina
@@ -221,6 +225,11 @@ final class FleetStore: ObservableObject {
         statuses = next
         samples = samples.filter { key, _ in next[key] != nil }
         if persist { ServerStorage.save(export) }
+    }
+
+    private func forgetReading(_ name: String) {
+        statuses[name] = RelayStatus(name: name)
+        samples.removeValue(forKey: name)
     }
 
     func importConfig(from data: Data) throws {
@@ -345,6 +354,7 @@ final class FleetStore: ObservableObject {
             SSHKeyStore.setPassword(SSHKeyStore.password(for: originalName), for: s.name)
             SSHKeyStore.setPassword("", for: originalName)
         }
+        if servers[idx].host != s.host { forgetReading(s.name) }
         servers[idx] = s
         servers.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         persistCurrent()
@@ -512,6 +522,7 @@ final class FleetStore: ObservableObject {
         // quietly cover for a dead token forever — the card would look perfect
         // and the relay would vanish the day the SSH key changed.
         let window = onCellular ? 4 : 10
+        let hosts = Dictionary(targets.map { ($0.name, $0.host) }, uniquingKeysWith: { a, _ in a })
         let outcomes = await withTaskGroup(of: SweepOutcome.self, returning: [SweepOutcome].self) { group in
             var iterator = targets.makeIterator()
             // Simultaneous TLS handshakes to 143 hosts caused transient errors — window of 10.
@@ -571,6 +582,11 @@ final class FleetStore: ObservableObject {
             for _ in 0..<maxInFlight { addNext() }
             var outcomes: [SweepOutcome] = []
             for await outcome in group {
+                // Its address changed while this was asked: the answer is the old machine's.
+                if let current = servers.first(where: { $0.name == outcome.name }), current.host != hosts[outcome.name] {
+                    addNext()
+                    continue
+                }
                 // Store a repaired token first, so the next sweep uses it.
                 if let token = outcome.repairedToken { applyRepairedToken(outcome.name, token) }
                 // A reading goes on its card the moment it arrives. Holding them

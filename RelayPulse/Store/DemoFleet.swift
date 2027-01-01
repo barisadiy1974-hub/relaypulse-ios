@@ -72,7 +72,9 @@ enum DemoFleet {
             let wave = sin(Double(h) / 9) * 0.006 + (h % 31 == 0 ? 0.03 : 0)
             var by: [String: RewardEntry] = [:]
             for i in blueprint.indices where i != 8 {
-                by[fingerprint(i)] = RewardEntry(address: wallet, total: (0.021 + Double(i % 4) * 0.004) * (1 + wave), hardware: false, exitBonus: i % 3 == 0,
+                // Two of them earn more, so the earnings chips have something to split.
+                let base = i == 2 ? 0.12 : i == 5 ? 0.34 : 0.021 + Double(i % 4) * 0.004
+                by[fingerprint(i)] = RewardEntry(address: wallet, total: base * (1 + wave), hardware: false, exitBonus: i % 3 == 0,
                                                  streak: up[fingerprint(i)] ?? 0, familySize: 9, familyMult: 1.09,
                                                  locationSize: i % 2 == 0 ? 3 : 140, locationMult: i % 2 == 0 ? 1 : 0.72, networkRating: 20_000)
             }

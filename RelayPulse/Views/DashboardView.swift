@@ -11,6 +11,8 @@ struct DashboardView: View {
 
     @ObservedObject private var uptime = NetworkStore.shared
     @State private var pick: UptimePick?
+    /// Earnings chip in use (ANYONE per hour in the latest round).
+    @State private var band: EarnBand?
 
     enum RelayFilter { case all, online, attention, pending }
     /// The uptime chip in use: relays with this many points, or about to step up.
@@ -37,7 +39,8 @@ struct DashboardView: View {
 
     /// Trouble first, then name order. The fleet is already sorted by name with
     /// numbers counted as numbers, so this only pulls the troubled ones forward.
-    private func visible(_ pool: [Server], _ lines: [String: UptimeLine], _ pick: UptimePick?) -> [Server] {
+    private func visible(_ pool: [Server], _ lines: [String: UptimeLine], _ pick: UptimePick?,
+                         _ bands: [String: EarnBand], _ band: EarnBand?) -> [Server] {
         // Only the monitored slice: showing a card whose numbers are never
         // refreshed would read as a broken relay rather than a paywalled one.
         // "10-25" keeps relays 10 to 25 (RelayQuery); plain text as before.
@@ -47,7 +50,8 @@ struct DashboardView: View {
             let state = fleet.status(for: s).state
             guard inFilter(state, filter),
                   search.matches(name: s.name, host: s.note.isEmpty ? s.host : s.host + " " + s.note),
-                  pick.map({ matches(lines[s.name], $0) }) ?? true else { continue }
+                  pick.map({ matches(lines[s.name], $0) }) ?? true,
+                  band == nil || bands[s.name] == band else { continue }
             groups[state == .offline ? 0 : state == .warn || state == .stale ? 1 : 2].append(s)
         }
         return Array(groups.joined())
@@ -58,6 +62,8 @@ struct DashboardView: View {
         let lines = Dictionary(pool.compactMap { s in UptimeLine(s, uptime).map { (s.name, $0) } }, uniquingKeysWith: { a, _ in a })
         // A picked group that emptied (its relays moved up) shows everything again.
         let picked = pick.flatMap { p in lines.values.contains { matches($0, p) } ? p : nil }
+        let bands = earnBands(pool)
+        let earning = band.flatMap { b in bands.values.contains(b) ? b : nil }
         return NavStack {
             ScrollView {
                 LazyVStack(spacing: 8, pinnedViews: [.sectionHeaders]) {
@@ -152,7 +158,7 @@ struct DashboardView: View {
                         .padding(.vertical, 30)
                     }
                     Section {
-                    ForEach(visible(pool, lines, picked)) { server in
+                    ForEach(visible(pool, lines, picked, bands, earning)) { server in
                         // Destination inline rather than value-based navigation:
                         // NavigationLink(value:) + navigationDestination are iOS 16+.
                         NavigationLink {
@@ -164,7 +170,7 @@ struct DashboardView: View {
                         .buttonStyle(.plain)
                     }
                     } header: {
-                        if !pool.isEmpty { chips(pool, lines, picked) }
+                        if !pool.isEmpty { chips(pool, lines, picked, bands, earning) }
                     }
 
                     if let t = fleet.lastSweep {
@@ -206,6 +212,19 @@ struct DashboardView: View {
 
     @AppStorage("hideUptimeOffer") private var hideUptimeOffer = false
 
+    /// A relay the latest round paid nothing counts as 0. Without a round, or
+    /// without a fingerprint, nothing is known and the server has no group.
+    private func earnBands(_ pool: [Server]) -> [String: EarnBand] {
+        guard let round = uptime.rewards?.round else { return [:] }
+        var out: [String: EarnBand] = [:]
+        for s in pool {
+            let fp = s.fingerprint.uppercased()
+            guard UptimeDays.isFingerprint(fp) else { continue }
+            out[s.name] = EarnBand(perHour: round.byFp[fp].map { round.perHour($0.total) } ?? 0)
+        }
+        return out
+    }
+
     private func average(_ lines: [String: UptimeLine]) -> Double? {
         let d = lines.values.compactMap(\.days)
         return d.isEmpty ? nil : Double(d.reduce(0, +)) / Double(d.count)
@@ -220,12 +239,14 @@ struct DashboardView: View {
 
     /// Stay on top while the list scrolls, so a filter is one tap away from the
     /// bottom of a long fleet.
-    private func chips(_ pool: [Server], _ lines: [String: UptimeLine], _ picked: UptimePick?) -> some View {
+    private func chips(_ pool: [Server], _ lines: [String: UptimeLine], _ picked: UptimePick?,
+                       _ bands: [String: EarnBand], _ earning: EarnBand?) -> some View {
         let states = pool.map { fleet.status(for: $0).state }
         func count(_ f: RelayFilter) -> Int { states.filter { inFilter($0, f) }.count }
         let attention = count(.attention), pending = count(.pending)
         let points = Dictionary(grouping: lines.values, by: \.points).mapValues(\.count).sorted { $0.key < $1.key }
         let soon = lines.values.filter { $0.leftDays != nil }.count
+        let earners = Dictionary(grouping: bands.values, by: { $0 }).mapValues(\.count)
         return VStack(alignment: .leading, spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -249,6 +270,18 @@ struct DashboardView: View {
                         if soon > 0 {
                             let on = picked == .levelingUp
                             FilterPill(text: "Leveling up: \(soon)", on: on, tint: Theme.ok(scheme)) { pick = on ? nil : .levelingUp }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+            }
+            if !earners.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Text("Earns / h").font(.caption).foregroundStyle(Theme.muted(scheme))
+                        ForEach(EarnBand.allCases.filter { earners[$0] != nil }, id: \.self) { b in
+                            let on = earning == b
+                            FilterPill(text: "\(b.label): \(earners[b] ?? 0)", on: on, tint: Theme.ok(scheme)) { band = on ? nil : b }
                         }
                     }
                     .padding(.vertical, 1)
