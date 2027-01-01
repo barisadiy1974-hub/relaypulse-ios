@@ -15,7 +15,11 @@ struct ProfitView: View {
     /// The currency most prices are in; the rest is converted with the same
     /// price list the ANYONE amounts use.
     private func mainCurrency(_ list: [ServerPayment]) -> String {
-        Dictionary(grouping: list, by: \.currency).max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }?.key ?? "usd"
+        var counts: [String: Int] = [:]
+        for p in list { counts[p.currency, default: 0] += 1 }
+        var best: String? = nil
+        for key in counts.keys.sorted() where best == nil || counts[key, default: 0] > counts[best!, default: 0] { best = key }
+        return best ?? "usd"
     }
 
     var body: some View {
@@ -62,26 +66,24 @@ struct ProfitView: View {
         let commA = (r.staking?.commission ?? 0) * 24 * days
         // ANYONE in two currencies gives the rate between them.
         let usable = list.filter { $0.currency == cur || r.prices[$0.currency] != nil }
-        let providers = Dictionary(grouping: usable) { $0.provider.isEmpty ? "Other" : $0.provider }.map { name, rows in
-            (name: name, count: rows.count, cost: rows.reduce(0) { $0 + $1.price / (r.prices[$1.currency] ?? price) * price } * days / month)
-        }.sorted { $0.cost != $1.cost ? $0.cost > $1.cost : $0.name < $1.name }
-        let costs = providers.enumerated().map { i, p in
-            Slice(id: "c-" + p.name, value: p.cost, color: Self.costColors[i % Self.costColors.count], note: "\(p.name) (\(p.count))")
-        }
-        let income = [Slice(id: "relay", value: relayA * price, color: Theme.hex(0x2EC49F), note: "Relay rewards"),
-                      Slice(id: "stake", value: stakeA * price, color: Theme.hex(0xC084FC), note: "Staking"),
-                      Slice(id: "comm", value: commA * price, color: Theme.hex(0x5B9CFF), note: "Operator share (est.)")].filter { $0.value > 0 }
-        let cost = costs.reduce(0) { $0 + $1.value }, inc = income.reduce(0) { $0 + $1.value }, left = inc - cost
+        let costs: [Slice] = costSlices(usable, prices: r.prices, price: price, share: days / month)
+        let income: [Slice] = incomeSlices(relay: relayA * price, stake: stakeA * price, commission: commA * price)
+        let cost: Double = sum(costs), inc: Double = sum(income)
+        let left: Double = inc - cost
+        let sign: String = left >= 0 ? "+" : "−"
+        let perMonth: Double = abs(left) * month / days
+        let coins: Double = relayA + stakeA + commA
+        let parts: [(Double, Color)] = (costs + income).map { ($0.value, $0.color) }
         let good = left >= 0 ? Theme.ok(scheme) : Theme.err(scheme)
 
         PanelCard {
             VStack(spacing: 10) {
                 ZStack {
-                    Donut(parts: (costs + income).map { ($0.value, $0.color) })
+                    Donut(parts: parts)
                     VStack(spacing: 2) {
                         Text("Net / \(RewardText.window(days)) days").font(.caption).foregroundStyle(Theme.muted(scheme))
-                        Text((left >= 0 ? "+" : "−") + PaymentRules.money(abs(left), cur)).font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(good)
-                        Text("≈ \(left >= 0 ? "+" : "−")\(PaymentRules.money(abs(left) * month / days, cur)) a month").font(.caption2).foregroundStyle(Theme.muted(scheme))
+                        Text(sign + PaymentRules.money(abs(left), cur)).font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(good)
+                        Text("≈ \(sign)\(PaymentRules.money(perMonth, cur)) a month").font(.caption2).foregroundStyle(Theme.muted(scheme))
                     }
                 }
                 .frame(height: 220)
@@ -89,12 +91,12 @@ struct ProfitView: View {
                 ForEach(costs) { row($0, cur) }
                 head("Income", inc, cur)
                 ForEach(income) { row($0, cur) }
-                if cost > 0, relayA + stakeA + commA > 0 {
+                if cost > 0, coins > 0 {
                     Divider()
                     HStack {
                         Text("Break-even price").foregroundStyle(Theme.muted(scheme))
                         Spacer()
-                        Text("\(RewardText.num(cost / (relayA + stakeA + commA), 4)) \(cur.uppercased()) · now \(RewardText.num(price, 4))")
+                        Text(breakEven(cost / coins, price, cur))
                     }
                     .font(.footnote.monospacedDigit())
                 }
@@ -108,6 +110,44 @@ struct ProfitView: View {
         if usable.count < list.count { note("\(list.count - usable.count) prices are in a currency that could not be converted and are left out.") }
         if list.isEmpty { note("No server prices yet. Set them under Server prices.") }
         note("An estimate from public network data and the prices entered here; not financial advice.")
+    }
+
+    // Plain typed steps: written as one chain the compiler gives up on the types.
+    private func sum(_ list: [Slice]) -> Double {
+        var t = 0.0
+        for s in list { t += s.value }
+        return t
+    }
+    private func costSlices(_ list: [ServerPayment], prices: [String: Double], price: Double, share: Double) -> [Slice] {
+        var byProvider: [String: (count: Int, cost: Double)] = [:]
+        for p in list {
+            let name: String = p.provider.isEmpty ? "Other" : p.provider
+            let rate: Double = prices[p.currency] ?? price
+            let cost: Double = p.price / rate * price * share
+            byProvider[name, default: (0, 0)].count += 1
+            byProvider[name, default: (0, 0)].cost += cost
+        }
+        let names: [String] = byProvider.keys.sorted { (a, b) -> Bool in
+            let x: Double = byProvider[a]?.cost ?? 0, y: Double = byProvider[b]?.cost ?? 0
+            return x != y ? x > y : a < b
+        }
+        var out: [Slice] = []
+        for (i, name) in names.enumerated() {
+            guard let v = byProvider[name] else { continue }
+            let color: Color = Self.costColors[i % Self.costColors.count]
+            out.append(Slice(id: "c-" + name, value: v.cost, color: color, note: "\(name) (\(v.count))"))
+        }
+        return out
+    }
+    private func incomeSlices(relay: Double, stake: Double, commission: Double) -> [Slice] {
+        var out: [Slice] = []
+        if relay > 0 { out.append(Slice(id: "relay", value: relay, color: Theme.hex(0x2EC49F), note: "Relay rewards")) }
+        if stake > 0 { out.append(Slice(id: "stake", value: stake, color: Theme.hex(0xC084FC), note: "Staking")) }
+        if commission > 0 { out.append(Slice(id: "comm", value: commission, color: Theme.hex(0x5B9CFF), note: "Operator share (est.)")) }
+        return out
+    }
+    private func breakEven(_ v: Double, _ price: Double, _ cur: String) -> String {
+        "\(RewardText.num(v, 4)) \(cur.uppercased()) · now \(RewardText.num(price, 4))"
     }
 
     private func head(_ s: String, _ v: Double, _ cur: String) -> some View {

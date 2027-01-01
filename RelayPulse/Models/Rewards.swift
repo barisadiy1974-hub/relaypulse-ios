@@ -379,12 +379,29 @@ struct LocationGroup: Identifiable {
             guard let e = r.round.byFp[s.fingerprint.uppercased()], e.locationSize > 0 else { continue }
             groups["\(e.locationSize)|\(e.locationMult)", default: (e, [])].rows.append((s, r.round.perHour(e.total)))
         }
-        return groups.values.map { g in
-            let blocks = Dictionary(grouping: g.rows) { SweepOrder.ipBlock($0.0.host) }
-                .map { (block: $0.key, count: $0.value.count, average: $0.value.reduce(0) { $0 + $1.1 } / Double($0.value.count)) }
-                .sorted { $0.average != $1.average ? $0.average < $1.average : $0.block < $1.block }
-            return LocationGroup(size: g.e.locationSize, mult: g.e.locationMult, names: g.rows.map { $0.0.name },
-                                 sum: g.rows.reduce(0) { $0 + $1.1 }, blocks: blocks)
-        }.sorted { $0.mult != $1.mult ? $0.mult < $1.mult : $0.size > $1.size }
+        // Written out step by step: as one chain the compiler gives up on the types.
+        var out: [LocationGroup] = []
+        for g in groups.values {
+            var byBlock: [String: (count: Int, sum: Double)] = [:]
+            var total = 0.0
+            for (server, perHour) in g.rows {
+                byBlock[SweepOrder.ipBlock(server.host), default: (0, 0)].count += 1
+                byBlock[SweepOrder.ipBlock(server.host), default: (0, 0)].sum += perHour
+                total += perHour
+            }
+            var blocks: [(block: String, count: Int, average: Double)] = []
+            for (block, v) in byBlock { blocks.append((block: block, count: v.count, average: v.sum / Double(v.count))) }
+            blocks.sort { (a, b) -> Bool in
+                if a.average != b.average { return a.average < b.average }
+                return a.block < b.block
+            }
+            let names: [String] = g.rows.map { $0.0.name }
+            out.append(LocationGroup(size: g.e.locationSize, mult: g.e.locationMult, names: names, sum: total, blocks: blocks))
+        }
+        out.sort { (a, b) -> Bool in
+            if a.mult != b.mult { return a.mult < b.mult }
+            return a.size > b.size
+        }
+        return out
     }
 }
