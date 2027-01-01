@@ -24,7 +24,7 @@ jobs:
           swiftc -Onone -o /tmp/r $M/UptimeDays.swift $M/Rewards.swift $M/SweepOrder.swift $M/Server.swift scripts/rewards-selfcheck.swift
           /tmp/u && /tmp/r
   audit:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
       - name: Agent metrikleri
