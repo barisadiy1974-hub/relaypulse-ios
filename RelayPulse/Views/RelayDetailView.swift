@@ -8,7 +8,6 @@ struct RelayDetailView: View {
     let server: Server
     @State private var checking = false
     @Environment(\.openURL) private var openURL
-    @AppStorage("walletApp") private var walletApp = "metamask"
     @State private var showEdit = false
     @State private var diagnosing = false
     @State private var suggestion: AIFixer.Suggestion?
@@ -101,7 +100,7 @@ struct RelayDetailView: View {
                             if uptime.rewards?.notLocked.contains(server.fingerprint.uppercased()) == true {
                                 Button("Copy fingerprint and open the dashboard") {
                                     UIPasteboard.general.string = server.fingerprint
-                                    openURL(ClaimLinks.url(walletApp))
+                                    openURL(DashboardLink.url)
                                 }
                                 .font(.footnote.weight(.semibold))
                             }

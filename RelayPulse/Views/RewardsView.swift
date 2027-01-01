@@ -150,7 +150,7 @@ struct RewardsView: View {
                 .background(Theme.panel(scheme))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
         }
-        ClaimLinks()
+        DashboardLink()
         muted("Estimates from public network data. RelayPulse is not a wallet and gives no financial advice.")
         }
     }
@@ -325,36 +325,23 @@ private struct ClaimsFold: View {
     private func date(_ ts: Double) -> String { Date(timeIntervalSince1970: ts).formatted(date: .abbreviated, time: .omitted) }
 }
 
-/// Claiming, locking and staking happen on Anyone's own dashboard, with the
-/// operator's own wallet app. RelayPulse only opens it.
-struct ClaimLinks: View {
+/// Claiming and locking happen on Anyone's own site. RelayPulse only opens it
+/// in the browser.
+struct DashboardLink: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("walletApp") private var wallet = "metamask"
 
-    static func url(_ wallet: String) -> URL {
-        switch wallet {
-        case "metamask": return URL(string: "https://metamask.app.link/dapp/dashboard.anyone.io")!
-        case "trust": return URL(string: "https://link.trustwallet.com/open_url?coin_id=60&url=https%3A%2F%2Fdashboard.anyone.io%2F")!
-        default: return URL(string: "https://dashboard.anyone.io/")!
-        }
-    }
+    static let url = URL(string: "https://dashboard.anyone.io/")!
 
     var body: some View {
         PanelCard {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Claim or lock").font(.subheadline.weight(.semibold))
-                Picker("Open with", selection: $wallet) {
-                    Text("MetaMask").tag("metamask")
-                    Text("Trust").tag("trust")
-                    Text("Browser").tag("browser")
-                }
-                .pickerStyle(.segmented)
-                Button { openURL(Self.url(wallet)) } label: {
-                    Label("Open the Anyone Dashboard", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
+                Text("Anyone Dashboard").font(.subheadline.weight(.semibold))
+                Button { openURL(Self.url) } label: {
+                    Label("Open in the browser", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                Text("Opens Anyone's own site, outside this app; you approve everything there with your own wallet. Another wallet, such as Rabby: choose Browser, then Connect wallet › WalletConnect.")
+                Text("RelayPulse only shows your numbers. Claiming and locking are done on Anyone's own site, outside this app.")
                     .font(.caption).foregroundStyle(Theme.muted(scheme))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
